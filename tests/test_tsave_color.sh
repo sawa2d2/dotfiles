@@ -30,6 +30,31 @@ bash "$ROOT/bin/tmux-bin/tsave" plain > /dev/null
 [[ $(jq -r .color "$TMP/.local/state/tmux/sessions/colored.json") == violet ]]
 [[ $(jq -r .color "$TMP/.local/state/tmux/sessions/plain.json") == null ]]
 
+# Multiple numeric session names are saved together, including their colors.
+for session in 1 2 3; do
+  tmux new-session -d -s "$session"
+done
+bash "$ROOT/bin/tcolor" -t 2 violet
+bash "$ROOT/bin/tmux-bin/tsave" 1 2 3 > "$TMP/multiple.out"
+[[ $(wc -l < "$TMP/multiple.out") -eq 3 ]]
+for session in 1 2 3; do
+  [[ $(jq -r .session "$TMP/.local/state/tmux/sessions/$session.json") == "$session" ]]
+  [[ $(find "$TMP/.local/state/tmux/sessions/history/$session" -name '*.json' | wc -l) -eq 1 ]]
+done
+[[ $(jq -r .color "$TMP/.local/state/tmux/sessions/2.json") == violet ]]
+
+# No arguments still save the current session when invoked inside tmux.
+tmux new-session -d -s current
+tmux run-shell -t current "bash '$ROOT/bin/tmux-bin/tsave' > '$TMP/current.out' 2>&1"
+[[ $(jq -r .session "$TMP/.local/state/tmux/sessions/current.json") == current ]]
+
+# Other actions still reject multiple sessions before changing anything.
+if python3 "$ROOT/bin/tmux-bin/tmux-session" apply colored plain > "$TMP/error.out" 2>&1; then
+  echo 'FAIL: apply accepted multiple sessions' >&2
+  exit 1
+fi
+[[ $(cat "$TMP/error.out") == *'only save accepts multiple sessions'* ]]
+
 # Restoring recreates the session and reapplies the saved variant.
 tmux set-option -u -t colored @color_variant
 tmux set-option -u -t colored @color_bg
@@ -44,4 +69,4 @@ python3 "$ROOT/bin/tmux-bin/tmux-session" apply plain
 bash "$ROOT/bin/tcolor" -t colored default
 [[ -z $(option colored @color_variant) ]]
 
-echo 'PASS: tsave saves the tcolor variant and tload reapplies it'
+echo 'PASS: tsave saves single, multiple, and current sessions; tload reapplies colors'
