@@ -1,6 +1,9 @@
 let mapleader = " "
 
 source ~/.vimrc
+
+" Keep unsaved edits when a file changes outside Neovim.
+lua require("dotfiles_external_merge").setup()
 nnoremap Y yy
 " Yank to and paste from the system clipboard; plain y and p keep using the
 " unnamed register.
