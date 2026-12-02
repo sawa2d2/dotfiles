@@ -609,7 +609,7 @@ def apply(name, source=None):
             tm("switch-client", "-c", tty, "-t", name)
         if old_id:
             tm("kill-session", "-t", old_id)
-        tm("set-option", "-u", "-t", name, "renumber-windows")
+        tm("set-option", "-u", "-t", f"={name}:", "renumber-windows")
     finally:
         if staged and exists(stage):
             tm("kill-session", "-t", stage)
