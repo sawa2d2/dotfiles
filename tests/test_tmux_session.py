@@ -4,7 +4,11 @@
 import importlib.util
 import io
 import json
+import os
+import shlex
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -222,7 +226,13 @@ class BatchRestoreTests(unittest.TestCase):
                 raise FileNotFoundError(name)
             return {
                 "saved_at": "2026-12-02",
-                "windows": [{"panes": [{"command": "nvim"}]}],
+                "windows": [
+                    {
+                        "index": 1,
+                        "name": name,
+                        "panes": [{"index": 0, "cwd": tmp, "command": "nvim"}],
+                    }
+                ],
             }
 
         with (
@@ -292,6 +302,222 @@ class BatchRestoreTests(unittest.TestCase):
                 self.assertRaises(SystemExit),
             ):
                 tmux_session.main()
+
+
+@unittest.skipUnless(shutil.which("tmux"), "tmux required")
+class PreviewInterfaceTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        self.socket = self.home / "tmux.sock"
+        self.tmux = shutil.which("tmux")
+        self.env = dict(os.environ, HOME=str(self.home))
+        self.env.pop("TMUX", None)
+        self.env.pop("TMUX_PANE", None)
+        bindir = self.home / "bin"
+        bindir.mkdir()
+        (bindir / "python3").symlink_to(sys.executable)
+        wrapper = bindir / "tmux"
+        wrapper.write_text(
+            f'#!/bin/sh\nexec {shlex.quote(self.tmux)} -S {shlex.quote(str(self.socket))} "$@"\n'
+        )
+        wrapper.chmod(0o700)
+        self.env["PATH"] = str(bindir) + os.pathsep + self.env["PATH"]
+        self.saved = self.home / ".local/state/tmux/sessions"
+        self.saved.mkdir(parents=True)
+        self.addCleanup(self.stop_server)
+        self.tm(
+            "-f",
+            "/dev/null",
+            "new-session",
+            "-d",
+            "-s",
+            "alpha",
+            "-c",
+            str(self.home),
+            "/bin/sh",
+        )
+
+    def tm(self, *args):
+        return subprocess.run(
+            [self.tmux, "-S", str(self.socket), *args],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+
+    def stop_server(self):
+        subprocess.run(
+            [self.tmux, "-S", str(self.socket), "kill-server"],
+            env=self.env,
+            capture_output=True,
+        )
+
+    def snapshot(self, name, when, windows, target=None):
+        target = target or self.saved / f"{name}.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "session": name,
+                    "saved_at": when,
+                    "windows": windows,
+                }
+            )
+        )
+        return target
+
+    def window(self, index, name, panes):
+        return {"index": index, "name": name, "layout": "x", "panes": panes}
+
+    def run_declined(self, args, answer):
+        before_files = {p: p.read_bytes() for p in self.saved.rglob("*") if p.is_file()}
+        before_live = self.tm(
+            "list-panes",
+            "-a",
+            "-F",
+            "#{session_name}:#{window_id}:#{pane_id}:#{pane_pid}:#{pane_current_path}",
+        )
+        result = subprocess.run(
+            [str(SCRIPT.with_name("tload")), *args],
+            input=answer,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            before_files,
+            {p: p.read_bytes() for p in self.saved.rglob("*") if p.is_file()},
+        )
+        self.assertEqual(
+            before_live,
+            self.tm(
+                "list-panes",
+                "-a",
+                "-F",
+                "#{session_name}:#{window_id}:#{pane_id}:#{pane_pid}:#{pane_current_path}",
+            ),
+        )
+        self.assertIn("Cancelled.", result.stdout)
+        self.assertIn("Continue? [y/N] ", result.stdout)
+        return result.stdout.split("Continue? [y/N] ")[0]
+
+    def test_batch_preview_precedes_prompt_and_declining_preserves_state(self):
+        alpha = self.snapshot(
+            "alpha",
+            "2026-12-01T01:00:00+00:00",
+            [
+                self.window(
+                    2,
+                    "editor-alpha",
+                    [
+                        {"index": 0, "cwd": str(self.home), "command": "nvim"},
+                        {
+                            "index": 3,
+                            "cwd": str(self.home / "missing"),
+                            "command": "codex",
+                        },
+                    ],
+                ),
+                self.window(
+                    4,
+                    "shell-alpha",
+                    [{"index": 1, "cwd": str(self.home), "command": "python"}],
+                ),
+            ],
+        )
+        beta = self.snapshot(
+            "beta",
+            "2026-12-02T02:00:00+00:00",
+            [
+                self.window(
+                    7,
+                    "agent-beta",
+                    [
+                        {
+                            "index": 5,
+                            "cwd": str(self.saved),
+                            "command": "node",
+                            "argv": [
+                                "node",
+                                "/tmp/bob",
+                                "chat",
+                                "--resume",
+                                "latest",
+                                "--auto-approve",
+                            ],
+                        }
+                    ],
+                ),
+            ],
+        )
+        output = self.run_declined(["alpha", "beta"], "n\n")
+        for value in (
+            str(alpha),
+            str(beta),
+            "2026-12-01T01:00:00+00:00",
+            "2026-12-02T02:00:00+00:00",
+            "Destination: alpha (replace existing session)",
+            "Destination: beta (create new session)",
+            "Window 2: editor-alpha",
+            "Window 4: shell-alpha",
+            "Window 7: agent-beta",
+            f"Pane 0: cwd: {self.home}",
+            f"Pane 3: cwd: {self.home / 'missing'}",
+            f"Pane 1: cwd: {self.home}",
+            f"Pane 5: cwd: {self.saved}",
+            "Relaunch: nvim",
+            "Relaunch: shell only",
+            "Relaunch: bob chat --resume latest --auto-approve",
+            f"MISSING cwd; fallback: {self.home}; shell only (command suppressed: codex)",
+        ):
+            self.assertIn(value, output)
+
+    def test_chosen_history_preview_uses_selected_snapshot(self):
+        latest = [
+            self.window(
+                8,
+                "latest-window",
+                [{"index": 0, "cwd": str(self.home), "command": "claude"}],
+            )
+        ]
+        older = [
+            self.window(
+                3,
+                "chosen-window",
+                [{"index": 2, "cwd": str(self.saved), "command": "vim"}],
+            )
+        ]
+        self.snapshot("alpha", "2026-12-02T02:00:00+00:00", latest)
+        self.snapshot(
+            "alpha",
+            "2026-12-02T02:00:00+00:00",
+            latest,
+            self.saved / "history/alpha/02.json",
+        )
+        chosen = self.snapshot(
+            "alpha",
+            "2026-12-01T01:00:00+00:00",
+            older,
+            self.saved / "history/alpha/01.json",
+        )
+        output = self.run_declined(["--backup", "alpha"], "2\nn\n")
+        preview = output.split("Restore session alpha saved ", 1)[1]
+        for value in (
+            str(chosen),
+            "2026-12-01T01:00:00+00:00",
+            "Window 3: chosen-window",
+            f"Pane 2: cwd: {self.saved}",
+            "Relaunch: vim",
+        ):
+            self.assertIn(value, preview)
+        self.assertNotIn("latest-window", preview)
+        self.assertNotIn("Relaunch: claude", preview)
 
 
 class BackupRestoreTests(unittest.TestCase):

@@ -92,15 +92,16 @@ def keep_history(name, saved_at):
         old.unlink()
 
 
-def working_directory(cwd):
+def working_directory(cwd, *, warn=True):
     """Return cwd, or the home directory when the saved one no longer exists."""
     if cwd and Path(cwd).is_dir():
         return cwd
     home = str(Path.home())
-    print(
-        f"tmux-session: missing working directory {cwd!r}; using {home}",
-        file=sys.stderr,
-    )
+    if warn:
+        print(
+            f"tmux-session: missing working directory {cwd!r}; using {home}",
+            file=sys.stderr,
+        )
     return home
 
 
@@ -378,6 +379,28 @@ def info(name):
             )
             if pane.get("argv"):
                 print(f"    argv: {json.dumps(pane['argv'], ensure_ascii=False)}")
+
+
+def preview(name, data, source, replacing):
+    print(
+        f"Restore session {name} saved {data['saved_at']} ({len(data['windows'])} windows)?"
+    )
+    print(f"  Snapshot: {source or path(name)}")
+    print(
+        f"  Destination: {name} ({'replace existing session' if replacing else 'create new session'})"
+    )
+    for window in sorted(data["windows"], key=lambda w: w["index"]):
+        print(f"Window {window['index']}: {window['name']}")
+        for pane in window["panes"]:
+            cwd = working_directory(pane["cwd"], warn=False)
+            command = restorable_command(pane)
+            print(f"  Pane {pane['index']}: cwd: {pane['cwd']}")
+            if cwd != pane["cwd"]:
+                print(
+                    f"    MISSING cwd; fallback: {cwd}; shell only (command suppressed: {command or 'none'})"
+                )
+            else:
+                print(f"    Relaunch: {command or 'shell only'}")
 
 
 def apply_color(session, variant):
@@ -700,11 +723,10 @@ def main():
             print("Cancelled.")
             return
     snapshots = [load(session, source) for session in names]
-    for session, data in zip(names, snapshots):  # noqa: B905 - Python 3.9; lengths match by construction.
-        print(
-            f"Restore session {session} saved {data['saved_at']} ({len(data['windows'])} windows)?"
-        )
-    if any(exists(session) for session in names):
+    replacements = [exists(session) for session in names]
+    for session, data, replacing in zip(names, snapshots, replacements):  # noqa: B905 - Python 3.9; lengths match by construction.
+        preview(session, data, source, replacing)
+    if any(replacements):
         print(
             "WARNING: Existing panes, processes, and unsaved changes will be destroyed."
         )
@@ -714,9 +736,7 @@ def main():
         for w in data["windows"]
         for pane in w["panes"]
     ):
-        print(
-            "Allowlisted interactive commands will be relaunched without saved arguments."
-        )
+        print("Allowlisted interactive commands will be relaunched as shown above.")
         print(
             "Vim/Neovim may restore project sessions; AI CLI sessions will start fresh."
         )
