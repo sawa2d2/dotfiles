@@ -87,7 +87,7 @@ printf 'n\n' | bash "$ROOT/bin/tmux-bin/tload" 1 2 3 > "$TMP/cancel.out"
 [[ $(tmux display-message -p -t '=999:' '#{session_id}') == "$id_999" ]]
 [[ $(tmux display-message -p -t '=1:1' '#{window_name}') == dirty-1 ]]
 [[ $(tmux display-message -p -t '=3:1' '#{window_name}') == dirty-3 ]]
-if tmux has-session -t '=2' 2>/dev/null; then
+if tmux has-session -t '=2' 2> /dev/null; then
   echo 'FAIL: tload created a session before confirmation' >&2
   exit 1
 fi
@@ -163,4 +163,81 @@ python3 "$ROOT/bin/tmux-bin/tmux-session" apply plain
 bash "$ROOT/bin/tcolor" -t colored default
 [[ -z $(option colored @color_variant) ]]
 
-echo 'PASS: tsave/tload handle single, multiple, and current sessions; batch preflight/cancellation, colors, and pane borders are preserved'
+# Exercise the actual configured hooks, without sourcing unrelated user config.
+for session in 1 2 3 999; do
+  tmux kill-session -t "=$session"
+done
+tmux set-option -g @dotfiles_root "$ROOT"
+awk '/^set-hook -g session-created /,/^# Use terminal-native/ {
+  if ($0 !~ /^# Use terminal-native/) print
+}' "$ROOT/home/.tmux.conf" > "$TMP/hooks.conf"
+tmux source-file "$TMP/hooks.conf"
+# tmux clients may return before their hooks finish. Mark the end of the hook
+# queue so each ordinary create/close finishes before the next test operation.
+tmux set-hook -ag session-created "run-shell 'touch $TMP/hook-done'"
+tmux set-hook -ag session-closed "run-shell 'touch $TMP/hook-done'"
+normal_change() {
+  rm -f "$TMP/hook-done"
+  tmux "$@"
+  for ((attempt = 0; attempt < 100; attempt++)); do
+    [[ -f $TMP/hook-done ]] && return
+    sleep 0.05
+  done
+  echo 'FAIL: session hook did not finish' >&2
+  return 1
+}
+
+# Normal creation and closure still compact numeric names.
+normal_change new-session -d -s 8 -n untouched-0
+[[ $(tmux display-message -p -t '=0:1' '#{window_name}') == untouched-0 ]]
+for session in 1 2 3; do
+  normal_change new-session -d -s "$session" -n "dirty-$session"
+done
+normal_change kill-session -t '=2'
+[[ $(tmux display-message -p -t '=2:1' '#{window_name}') == dirty-3 ]]
+# Renaming does not run the hooks: leave a deliberate numeric gap.
+tmux rename-session -t '=2' 3
+untouched_id=$(tmux display-message -p -t '=0:' '#{session_id}')
+third_id=$(tmux display-message -p -t '=3:' '#{session_id}')
+
+# An existing target must not shift either neighbor while it is replaced.
+python3 "$ROOT/bin/tmux-bin/tmux-session" apply 1
+[[ $(tmux display-message -p -t '=1:1' '#{window_name}') == saved-1 ]]
+[[ $(tmux display-message -p -t '=3:' '#{session_id}') == "$third_id" ]]
+if tmux has-session -t '=2' 2> /dev/null; then
+  echo 'FAIL: restore compacted a numeric gap' >&2
+  exit 1
+fi
+
+# Historical backups also restore a missing numeric target under the same hooks.
+printf '1\n' | bash "$ROOT/bin/tmux-bin/tload" -b -y 2 > "$TMP/backup.out"
+for ((attempt = 0; attempt < 100; attempt++)); do
+  if tmux has-session -t '=2' 2> /dev/null; then
+    restored_id=$(tmux display-message -p -t '=2:' '#{session_id}')
+    [[ -z $(tmux show-options -t "$restored_id" renumber-windows) ]] && break
+  fi
+  sleep 0.05
+done
+((attempt < 100))
+[[ $(tmux display-message -p -t '=2:1' '#{window_name}') == saved-2 ]]
+[[ $(tmux display-message -p -t '=3:' '#{session_id}') == "$third_id" ]]
+
+# Restore several distinct snapshots, including a missing target, in one worker.
+normal_change kill-session -t '=2'
+tmux rename-session -t '=2' 3
+tmux rename-window -t '=1:1' dirty-1
+python3 "$ROOT/bin/tmux-bin/tmux-session" apply 1 2 3
+for session in 1 2 3; do
+  [[ $(tmux display-message -p -t "=$session:1" '#{window_name}') == "saved-$session" ]]
+done
+[[ $(tmux display-message -p -t '=0:' '#{session_id}') == "$untouched_id" ]]
+[[ $(tmux display-message -p -t '=0:1' '#{window_name}') == untouched-0 ]]
+[[ $(tmux list-sessions -F '#{session_name}' | sort) == $'0\n1\n2\n3\ncolored\ncurrent\nplain' ]]
+# Hook suppression must not persist after the restore worker exits.
+normal_change new-session -d -s 9 -n normal-create
+[[ $(tmux display-message -p -t '=4:1' '#{window_name}') == normal-create ]]
+normal_change kill-session -t '=1'
+[[ $(tmux display-message -p -t '=1:1' '#{window_name}') == saved-2 ]]
+[[ $(tmux display-message -p -t '=3:1' '#{window_name}') == normal-create ]]
+
+echo 'PASS: tsave/tload preserve snapshots, colors, borders, and numeric targets with real renumber hooks; normal hooks still compact sessions'
