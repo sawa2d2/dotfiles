@@ -2,6 +2,8 @@
 """Manual tmux session snapshots (layouts, directories, foreground commands)."""
 
 import argparse
+import fcntl
+import hashlib
 import json
 import os
 import shlex
@@ -9,6 +11,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import traceback
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -17,6 +21,71 @@ DIR = Path.home() / ".local/state/tmux/sessions"
 TCOLOR = Path(__file__).resolve().parents[1] / "tcolor"
 # Recent snapshots kept per session, in case the main file is lost or overwritten.
 HISTORY_LIMIT = 5
+# One active log plus four archives, shared by all processes under a stable lock.
+LOG_BYTES = 2 * 1024 * 1024
+LOG_ARCHIVES = 4
+TRACE_ID = None
+TRACE_ACTION = None
+TRACE_TARGET = None
+
+
+def trace(event, **fields):
+    if TRACE_ID is None:
+        return
+    entry = dict(
+        time=datetime.now(timezone.utc).isoformat(),
+        invocation=TRACE_ID,
+        pid=os.getpid(),
+        action=TRACE_ACTION,
+        session=TRACE_TARGET,
+        event=event,
+        **fields,
+    )
+    line = json.dumps(entry, ensure_ascii=False) + "\n"
+    try:
+        DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Open after acquiring the lock: rotation must not strand concurrent writers.
+        with (DIR / "trace.lock").open("a", encoding="utf-8") as lock:
+            os.chmod(lock.name, 0o600)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            log = DIR / "trace.log"
+            if (
+                log.exists()
+                and log.stat().st_size + len(line.encode("utf-8")) > LOG_BYTES
+            ):
+                for number in range(LOG_ARCHIVES, 0, -1):
+                    source = DIR / (
+                        f"trace.log.{number - 1}" if number > 1 else "trace.log"
+                    )
+                    if source.exists():
+                        source.replace(DIR / f"trace.log.{number}")
+            with log.open("a", encoding="utf-8") as out:
+                os.chmod(log, 0o600)
+                out.write(line)
+    except OSError as error:
+        # Observability must not turn a successful save/restore into a failure.
+        print(f"tmux-session: cannot write trace log: {error}", file=sys.stderr)
+
+
+def file_identity(source, raw):
+    return {
+        "file": str(source),
+        "bytes": len(raw),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+    }
+
+
+def pane_metadata(pane):
+    # Never record saved argv, shell commands, environment, or terminal contents.
+    return {
+        "index": pane["index"],
+        "cwd": pane["cwd"],
+        "command": pane.get("command"),
+        "relaunch": restorable_command(pane),
+        "argv_present": bool(pane.get("argv")),
+    }
+
+
 PANE_BORDER_OPTIONS = ("pane-border-status", "pane-border-format")
 
 # Only relaunch explicitly approved interactive applications.
@@ -57,6 +126,12 @@ def restorable_command(pane):
 def tm(*args, preserve_newlines=False):
     p = subprocess.run(["tmux", *map(str, args)], capture_output=True, text=True)
     if p.returncode:
+        trace(
+            "tmux_failed",
+            operation=args[0],
+            returncode=p.returncode,
+            target=str(args[args.index("-t") + 1]) if "-t" in args else None,
+        )
         raise RuntimeError(p.stderr.strip() or "tmux command failed")
     # Option values may themselves end in newlines; remove only tmux's delimiter.
     return p.stdout.removesuffix("\n") if preserve_newlines else p.stdout.rstrip("\n")
@@ -87,8 +162,12 @@ def keep_history(name, saved_at):
     directory = history_dir(name)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     # ISO 8601 UTC timestamps sort chronologically as file names.
-    shutil.copyfile(path(name), directory / (saved_at + ".json"))
+    destination = directory / (saved_at + ".json")
+    trace("history_copy", source=str(path(name)), destination=str(destination))
+    shutil.copyfile(path(name), destination)
+    trace("history_written", **file_identity(destination, destination.read_bytes()))
     for old in sorted(directory.glob("*.json"))[:-HISTORY_LIMIT]:
+        trace("history_prune", file=str(old))
         old.unlink()
 
 
@@ -98,6 +177,7 @@ def working_directory(cwd, *, warn=True):
         return cwd
     home = str(Path.home())
     if warn:
+        trace("cwd_fallback", requested_cwd=cwd, resolved_cwd=home, relaunch=None)
         print(
             f"tmux-session: missing working directory {cwd!r}; using {home}",
             file=sys.stderr,
@@ -210,7 +290,7 @@ def foreground_process(pane_pid, command):
     return {"command": command, "argv": None}
 
 
-def snapshot_pane(index, cwd, active, command, pid, pane_id):
+def snapshot_pane(index, cwd, active, command, pid, pane_id, window_id):
     """Preserve unloaded pane metadata, including cwd, across new snapshots."""
     p = subprocess.run(
         ["tmux", "show-options", "-p", "-v", "-t", pane_id, "@tload_snapshot"],
@@ -219,21 +299,34 @@ def snapshot_pane(index, cwd, active, command, pid, pane_id):
     )
     if p.returncode == 0 and p.stdout.strip():
         original = json.loads(p.stdout)
-        return {
+        data = {
             **original,
             "index": int(index),
             "active": active == "1",
         }
-    return {
-        "index": int(index),
-        "cwd": cwd,
-        "active": active == "1",
-        **foreground_process(pid, command),
-    }
+    else:
+        data = {
+            "index": int(index),
+            "cwd": cwd,
+            "active": active == "1",
+            **foreground_process(pid, command),
+        }
+
+    trace(
+        "save_pane",
+        pane_id=pane_id,
+        pane_pid=pid,
+        window_id=window_id,
+        lazy=bool(p.returncode == 0 and p.stdout.strip()),
+        **pane_metadata(data),
+    )
+    return data
 
 
 def snapshot(name):
     sid = tm("display-message", "-p", "-t", f"={name}:", "#{session_id}")
+    actual_name = tm("display-message", "-p", "-t", sid, "#{session_name}")
+    trace("save_resolved", requested=name, session_id=sid, actual_name=actual_name)
     windows = []
     for wid, idx, title, layout, active, width, height in records(
         "list-windows",
@@ -250,7 +343,7 @@ def snapshot(name):
         ),
     ):
         panes = [
-            snapshot_pane(idx, cwd, active, command, int(pid or 0), pane_id)
+            snapshot_pane(idx, cwd, active, command, int(pid or 0), pane_id, wid)
             for idx, cwd, active, command, pid, pane_id in records(
                 "list-panes",
                 "-t",
@@ -265,6 +358,17 @@ def snapshot(name):
                 ),
             )
         ]
+        trace(
+            "save_window",
+            session_id=sid,
+            window_id=wid,
+            window_index=int(idx),
+            window_name=title,
+            layout=layout,
+            width=int(width),
+            height=int(height),
+            active=active == "1",
+        )
         if not panes:
             raise ValueError("Window has no panes")
         windows.append(
@@ -304,6 +408,7 @@ def snapshot(name):
 
 
 def save(name):
+    trace("save_start", requested=name, destination=str(path(name)))
     data = snapshot(name)
     DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".tsave-", dir=DIR)
@@ -313,12 +418,29 @@ def save(name):
             out.write("\n")
             out.flush()
             os.fsync(out.fileno())
+        written = Path(temporary).read_bytes()
+        trace(
+            "snapshot_replace",
+            temporary=temporary,
+            destination=str(path(name)),
+            replacing=path(name).exists(),
+            saved_at=data["saved_at"],
+            **file_identity(temporary, written),
+        )
         os.replace(temporary, path(name))
+        trace(
+            "snapshot_written",
+            saved_at=data["saved_at"],
+            **file_identity(path(name), written),
+        )
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
     keep_history(name, data["saved_at"])
-    print(f"Saved session {name}: {len(data['windows'])} windows -> {path(name)}")
+    trace("save_complete", requested=name)
+    print(
+        f"Saved session {name}: {len(data['windows'])} windows -> {path(name)} (invocation: {TRACE_ID})"
+    )
 
 
 def backups(name):
@@ -327,7 +449,18 @@ def backups(name):
 
 
 def load(name, source=None):
-    data = json.loads((source or path(name)).read_text(encoding="utf-8"))
+    source = source or path(name)
+    trace("snapshot_read_start", requested=name, source=str(source))
+    raw = source.read_bytes()
+    trace("snapshot_read", requested=name, **file_identity(source, raw))
+    data = json.loads(raw.decode("utf-8"))
+    trace(
+        "snapshot_identity",
+        requested=name,
+        saved_session=data.get("session"),
+        saved_at=data.get("saved_at"),
+        version=data.get("version"),
+    )
     if data.get("version") != 1 or data.get("session") != name:
         raise ValueError("Invalid snapshot identity/version")
     windows = data.get("windows")
@@ -409,6 +542,12 @@ def apply_color(session, variant):
         ["bash", str(TCOLOR), "-t", session, variant], capture_output=True, text=True
     )
     if result.returncode:
+        trace(
+            "color_failed",
+            variant=variant,
+            returncode=result.returncode,
+            error=result.stderr.strip(),
+        )
         print(
             f"tmux-session: cannot apply color {variant!r}: {result.stderr.strip()}",
             file=sys.stderr,
@@ -434,6 +573,16 @@ def activate(window_id):
     )
     if p.returncode or p.stdout.strip() != "1":
         return
+    global TRACE_ID, TRACE_TARGET
+    context = subprocess.run(
+        ["tmux", "show-options", "-w", "-v", "-t", window_id, "@tload_trace"],
+        capture_output=True,
+        text=True,
+    )
+    if context.returncode == 0 and context.stdout.strip():
+        origin = json.loads(context.stdout)
+        TRACE_ID, TRACE_TARGET = origin["invocation"], origin["session"]
+    trace("activation_start", window_id=window_id)
     pane_ids = [
         pid for (pid,) in records("list-panes", "-t", window_id, fields=("pane_id",))
     ]
@@ -447,8 +596,17 @@ def activate(window_id):
         # so do not start it elsewhere.
         if resolved != cwd:
             command = None
-        cwd = resolved
         shell = tm("show-options", "-g", "-v", "default-shell")
+        trace(
+            "activate_pane",
+            window_id=window_id,
+            pane_id=pane_id,
+            requested_cwd=cwd,
+            cwd=resolved,
+            relaunch=command or None,
+            shell=shell,
+        )
+        cwd = resolved
         tm("respawn-pane", "-k", "-c", cwd, "-t", pane_id, shell)
         if command:
             tm("send-keys", "-t", pane_id, "-l", command)
@@ -457,15 +615,32 @@ def activate(window_id):
         tm("set-option", "-p", "-u", "-t", pane_id, "@tload_command")
         tm("set-option", "-p", "-u", "-t", pane_id, "@tload_snapshot")
     tm("set-option", "-w", "-u", "-t", window_id, "@tload_pending")
+    tm("set-option", "-w", "-u", "-t", window_id, "@tload_trace")
+    trace("activation_complete", window_id=window_id)
 
 
 def apply(name, source=None):
+    trace("apply_start", requested=name, source=str(source or path(name)))
     data = load(name, source)
     windows = sorted(data["windows"], key=lambda w: w["index"])
     # Fall back for directories removed since the save instead of failing the
     # whole restore; such panes start a shell only.
     for window in windows:
+        trace(
+            "restore_window_input",
+            window_index=window["index"],
+            window_name=window["name"],
+            layout=window["layout"],
+            width=window["width"],
+            height=window["height"],
+            active=window.get("active"),
+        )
         for pane in window["panes"]:
+            trace(
+                "restore_pane_input",
+                window_index=window["index"],
+                **pane_metadata(pane),
+            )
             cwd = working_directory(pane["cwd"])
             if cwd != pane["cwd"]:
                 pane["cwd"] = cwd
@@ -482,6 +657,14 @@ def apply(name, source=None):
         [r[0] for r in records("list-clients", "-t", old_id, fields=("client_tty",))]
         if old_id
         else []
+    )
+    trace(
+        "replacement_plan",
+        requested=name,
+        old_session_id=old_id,
+        stage=stage,
+        previous=previous,
+        client_count=len(clients),
     )
     staged = False
     try:
@@ -503,6 +686,8 @@ def apply(name, source=None):
             "sleep 2147483647",
         )
         staged = True
+        stage_id = tm("display-message", "-p", "-t", stage, "#{session_id}")
+        trace("stage_created", stage=stage, session_id=stage_id)
         tm("set-option", "-t", stage, "renumber-windows", "off")
         for count, window in enumerate(windows):
             if count == 0:
@@ -585,6 +770,15 @@ def apply(name, source=None):
             }
             for pane in window["panes"]:
                 pane_id = actual[pane["index"]]
+                trace(
+                    "restore_pane_staged",
+                    session_id=stage_id,
+                    window_id=wid,
+                    window_index=window["index"],
+                    window_name=window["name"],
+                    pane_id=pane_id,
+                    **pane_metadata(pane),
+                )
                 tm(
                     "set-option",
                     "-p",
@@ -602,7 +796,21 @@ def apply(name, source=None):
                     "@tload_command",
                     restorable_command(pane) or "",
                 )
+            tm(
+                "set-option",
+                "-w",
+                "-t",
+                wid,
+                "@tload_trace",
+                json.dumps({"invocation": TRACE_ID, "session": name}),
+            )
             tm("set-option", "-w", "-t", wid, "@tload_pending", "1")
+            trace(
+                "window_pending",
+                session_id=stage_id,
+                window_id=wid,
+                window_index=window["index"],
+            )
         if data.get("color"):
             apply_color(stage, data["color"])
         selected = [w for w in windows if w.get("active")]
@@ -620,21 +828,34 @@ def apply(name, source=None):
         if old_id:
             if tm("display-message", "-p", "-t", old_id, "#{session_name}") != name:
                 raise RuntimeError("Session name changed during restoration")
+            trace(
+                "rename_previous", session_id=old_id, old_name=name, new_name=previous
+            )
             tm("rename-session", "-t", old_id, previous)
         try:
+            trace("rename_stage", session_id=stage_id, old_name=stage, new_name=name)
             tm("rename-session", "-t", stage, name)
         except Exception:
             if old_id:
+                trace("rename_rollback", session_id=old_id, restored_name=name)
                 tm("rename-session", "-t", old_id, name)
             raise
         staged = False
         for tty in clients:
             tm("switch-client", "-c", tty, "-t", name)
         if old_id:
+            trace("replacement_remove", session_id=old_id)
             tm("kill-session", "-t", old_id)
         tm("set-option", "-u", "-t", f"={name}:", "renumber-windows")
+        trace(
+            "apply_complete",
+            requested=name,
+            session_id=stage_id,
+            actual_name=tm("display-message", "-p", "-t", stage_id, "#{session_name}"),
+        )
     finally:
         if staged and exists(stage):
+            trace("stage_cleanup", stage=stage)
             tm("kill-session", "-t", stage)
 
 
@@ -667,6 +888,7 @@ def choose_backup(name):
 
 
 def main():
+    global TRACE_ID, TRACE_ACTION, TRACE_TARGET
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action", choices=["save", "restore", "apply", "info", "activate"])
     p.add_argument(
@@ -683,8 +905,12 @@ def main():
     )
     # Internal: the snapshot file restore picked for apply.
     p.add_argument("--from", dest="source", type=Path, help=argparse.SUPPRESS)
+    p.add_argument("--trace-id", help=argparse.SUPPRESS)
     # Accept -y before or after the session name (e.g. tload -y name).
     args = p.parse_intermixed_args()
+    TRACE_ID = args.trace_id or uuid.uuid4().hex
+    TRACE_ACTION, TRACE_TARGET = args.action, None
+    trace("invocation_start", requested=args.session, implicit_current=not args.session)
     multiple = len(args.session) > 1
     if args.action in {"info", "activate"} and multiple:
         p.error(f"{args.action} accepts only one session")
@@ -699,17 +925,21 @@ def main():
         return
     name = args.session[0] if args.session else current()
     names = args.session or [name]
+    trace("targets", requested=names)
     if args.backup and args.action != "restore":
         raise ValueError("--backup is only for restoring")
     if args.action == "save":
         for session in names:
+            TRACE_TARGET = session
             save(session)
         return
     if args.action == "apply":
         # One detached worker must survive replacement of the invoking session.
         for session in names:
+            TRACE_TARGET = session
             load(session, args.source)
         for session in names:
+            TRACE_TARGET = session
             apply(session, args.source)
         return
     if args.action == "info":
@@ -720,9 +950,14 @@ def main():
     if args.backup:
         source = choose_backup(name)
         if source is None:
+            trace("cancelled")
             print("Cancelled.")
             return
-    snapshots = [load(session, source) for session in names]
+    snapshots = []
+    for session in names:
+        TRACE_TARGET = session
+        snapshots.append(load(session, source))
+    TRACE_TARGET = None
     replacements = [exists(session) for session in names]
     for session, data, replacing in zip(names, snapshots, replacements):  # noqa: B905 - Python 3.9; lengths match by construction.
         preview(session, data, source, replacing)
@@ -741,28 +976,47 @@ def main():
             "Vim/Neovim may restore project sessions; AI CLI sessions will start fresh."
         )
     if not args.yes and input("Continue? [y/N] ").strip().lower() != "y":
+        trace("cancelled")
         print("Cancelled.")
         return
-    with (DIR / "restore.log").open("a", encoding="utf-8") as log:
-        subprocess.Popen(
-            [
-                sys.executable,
-                str(Path(__file__).resolve()),
-                "apply",
-                *names,
-                *(["--from", str(source)] if source else []),
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=log,
-            start_new_session=True,
-        )
-    print(f"Restoring {', '.join(names)}; errors: {DIR / 'restore.log'}")
+    worker = subprocess.Popen(
+        [
+            sys.executable,
+            str(Path(__file__).resolve()),
+            "apply",
+            *names,
+            "--trace-id",
+            TRACE_ID,
+            *(["--from", str(source)] if source else []),
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    trace("worker_launched", worker_pid=worker.pid, requested=names)
+    print(
+        f"Restoring {', '.join(names)}; trace: {DIR / 'trace.log'}; invocation: {TRACE_ID}"
+    )
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, RuntimeError, OSError, KeyboardInterrupt) as error:
+        trace("process_complete")
+    except (Exception, KeyboardInterrupt) as error:
+        trace(
+            "process_failed",
+            error_type=type(error).__name__,
+            error=str(error)[:1000],
+            frames=[
+                {
+                    "file": Path(frame.filename).name,
+                    "function": frame.name,
+                    "line": frame.lineno,
+                }
+                for frame in traceback.extract_tb(error.__traceback__)
+            ],
+        )
         print(f"tmux-session: {error}", file=sys.stderr)
         sys.exit(1)

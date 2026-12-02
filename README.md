@@ -221,3 +221,40 @@ trailers as a checklist. On a conflict it stops and leaves the worktree for
 resolution. After testing, squash-merge each branch with `gfinish` and run
 `gbatch --clean` (`--force` to discard changes) to remove batch worktrees and
 branches. Batch branches are never pushed or merged into `main`.
+
+## tmux snapshot diagnostics
+
+`tsave [session ...]` and `tload [-y] [session ...]` append timestamped JSON Lines
+records to `~/.local/state/tmux/sessions/trace.log`. Each invocation has a unique
+`invocation` ID (also printed by save/restore), shared across all requested
+sessions, the detached restore worker, and later lazy window activation. The
+`pid`, `action`, and `session` fields distinguish processes and targets.
+`process_complete` means that process finished; `worker_launched` only means the
+frontend dispatched restoration. Look for `apply_complete` for each target,
+then `activation_complete` as deferred windows are selected. `process_failed`
+includes the exception type, message, and stack locations without local values.
+
+Records include requested and resolved session identities, window/pane IDs,
+cwd and fallback decisions, command names and allowlisted relaunch choices,
+snapshot paths, sizes, SHA-256 hashes, saved timestamps, history copies/pruning,
+and staging/replacement decisions. Saved command arguments, environment values,
+terminal contents, and pane border formats are excluded. Paths and session/window
+names can still be personal; review logs before sharing them.
+
+Logs rotate at 2 MiB, keeping `trace.log` plus `trace.log.1` through `.4`
+(newest archive first), approximately 10 MiB total. Concurrent writers share a
+lock so records and rotation stay intact. Logs have mode 0600; `trace.lock` is
+persistent. New runs append rather than erase earlier diagnostic history.
+The old `restore.log` is no longer written or automatically deleted.
+
+```bash
+# Recent events (works in Bash and Zsh on macOS and Linux).
+tail -n 40 ~/.local/state/tmux/sessions/trace.log
+# Copy an invocation ID from output or a log record; inspect all retained parts.
+trace_id=PASTE_INVOCATION_ID
+cat ~/.local/state/tmux/sessions/trace.log* | jq -s --arg id "$trace_id" 'map(select(.invocation == $id)) | sort_by(.time)[]'
+```
+
+A missing `apply_complete` or `activation_complete` can also mean a process was
+killed or the server disappeared before completion; check the last event for
+that invocation. Finite retention may remove early parts of an older invocation.

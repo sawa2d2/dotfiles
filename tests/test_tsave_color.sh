@@ -102,7 +102,7 @@ for ((attempt = 0; attempt < 100; attempt++)); do
   sleep 0.05
 done
 if ((attempt == 100)); then
-  cat "$TMP/batch.out" "$TMP/.local/state/tmux/sessions/restore.log" >&2
+  cat "$TMP/batch.out" "$TMP/.local/state/tmux/sessions/trace.log" >&2
   exit 1
 fi
 for session in 1 2 3; do
@@ -242,9 +242,104 @@ normal_change kill-session -t '=1'
 [[ $(tmux display-message -p -t '=1:1' '#{window_name}') == saved-2 ]]
 [[ $(tmux display-message -p -t '=3:1' '#{window_name}') == normal-create ]]
 
+# Trace concurrent invocations and activate a deferred window through a tmux hook.
+bash "$ROOT/bin/tmux-bin/tsave" colored > "$TMP/concurrent-a.out" &
+save_a=$!
+bash "$ROOT/bin/tmux-bin/tsave" plain > "$TMP/concurrent-b.out" &
+save_b=$!
+wait "$save_a" "$save_b"
+if bash "$ROOT/bin/tmux-bin/tsave" > /dev/null 2>&1; then
+  echo 'FAIL: save accepted an implicit session outside tmux' >&2
+  exit 1
+fi
+# An apply-stage failure must be visible even though the frontend already exited.
+jq --arg cwd "$TMP/absent-cwd" '.session = "broken-trace" | .windows[0].layout = "invalid-layout" | .windows[0].panes[0].cwd = $cwd | .windows[0].panes[0].argv = ["bash", "TRACE_SECRET_SENTINEL"]' "$TMP/.local/state/tmux/sessions/plain.json" > "$TMP/.local/state/tmux/sessions/broken-trace.json"
+bash "$ROOT/bin/tmux-bin/tload" -y broken-trace > "$TMP/broken.out"
+for ((attempt = 0; attempt < 100; attempt++)); do
+  rg -q '"session": "broken-trace", "event": "process_failed"' "$TMP/.local/state/tmux/sessions/trace.log" && break
+  sleep 0.05
+done
+((attempt < 100))
+lazy_window=$(tmux display-message -p -t colored:2 '#{window_id}')
+[[ $(tmux show-options -wv -t "$lazy_window" @tload_pending) == 1 ]]
+tmux set-option -p -t "$lazy_window" @tload_cwd "$TMP/removed-directory"
+tmux set-option -p -t "$lazy_window" @tload_command nvim
+tmux set-hook -g after-select-window "run-shell 'python3 $ROOT/bin/tmux-bin/tmux-session activate #{window_id}'"
+tmux select-window -t "$lazy_window"
+for ((attempt = 0; attempt < 100; attempt++)); do
+  [[ -z $(tmux show-options -wqv -t "$lazy_window" @tload_pending) ]] && break
+  sleep 0.05
+done
+((attempt < 100))
+export TRACE_TEST_LAZY_WINDOW="$lazy_window"
+python3 - <<'TRACE_PY'
+import hashlib
+import json
+import os
+from datetime import datetime
+from pathlib import Path
+
+root = Path.home() / ".local/state/tmux/sessions"
+entries = [json.loads(line) for line in (root / "trace.log").read_text().splitlines()]
+assert entries
+assert "TRACE_SECRET_SENTINEL" not in (root / "trace.log").read_text()
+for entry in entries:
+    assert datetime.fromisoformat(entry["time"]).tzinfo is not None
+    assert len(entry["invocation"]) == 32
+    assert "argv" not in entry
+    assert "pane-border-format" not in entry
+
+def events(invocation, event):
+    return [e for e in entries if e["invocation"] == invocation and e["event"] == event]
+
+multi = next(e for e in entries if e["event"] == "invocation_start"
+             and e["action"] == "save" and e["requested"] == ["1", "2", "3"])
+resolved = events(multi["invocation"], "save_resolved")
+assert [e["requested"] for e in resolved] == ["1", "2", "3"]
+assert [e["actual_name"] for e in resolved] == ["1", "2", "3"]
+assert len({e["session_id"] for e in resolved}) == 3
+written = events(multi["invocation"], "snapshot_written")
+history = events(multi["invocation"], "history_written")
+assert len(written) == len(history) == 3
+assert [e["sha256"] for e in written] == [e["sha256"] for e in history]
+for e in history:
+    assert hashlib.sha256(Path(e["file"]).read_bytes()).hexdigest() == e["sha256"]
+restore = next(e for e in entries if e["event"] == "worker_launched"
+               and e["requested"] == ["1", "2", "3"])
+completed = events(restore["invocation"], "apply_complete")
+assert {e["session"] for e in completed} == {"1", "2", "3"}
+assert all(e["pid"] == restore["worker_pid"] != restore["pid"] for e in completed)
+assert len(events(restore["invocation"], "rename_stage")) == 3
+failures = [e for e in entries if e["event"] == "process_failed"]
+assert any(e["error_type"] == "FileNotFoundError" and e["session"] == "999" for e in failures)
+assert any(e["action"] == "save" and e["error_type"] == "ValueError"
+           and "Specify a session" in e["error"] and e["frames"] for e in failures)
+broken = next(e for e in failures if e["session"] == "broken-trace")
+assert broken["action"] == "apply" and broken["error_type"] == "RuntimeError"
+assert events(broken["invocation"], "stage_cleanup")
+assert events(broken["invocation"], "cwd_fallback")
+assert events(broken["invocation"], "worker_launched")
+assert any(e["event"] == "cancelled" for e in entries)
+lazy = next(e for e in entries if e["event"] == "activation_complete"
+            and e["window_id"] == os.environ["TRACE_TEST_LAZY_WINDOW"])
+launch = next(e for e in entries if e["event"] == "worker_launched"
+              and e["invocation"] == lazy["invocation"])
+assert launch["requested"] == ["colored"]
+assert lazy["action"] == "activate" and lazy["pid"] != launch["worker_pid"]
+assert any(e["window_id"] == lazy["window_id"]
+           for e in events(lazy["invocation"], "window_pending"))
+assert events(lazy["invocation"], "cwd_fallback")
+assert any(e["relaunch"] is None for e in events(lazy["invocation"], "activate_pane"))
+for output in ("concurrent-a.out", "concurrent-b.out"):
+    invocation = (Path.home() / output).read_text().split("invocation: ")[1].split(")")[0]
+    assert len(events(invocation, "save_complete")) == 1
+assert (root / "trace.log").stat().st_mode & 0o777 == 0o600
+TRACE_PY
+
 # Reproduce the reported context: zsh in session 0, whose window indexes 1/2
 # conflict with session names 1/2. Every pane has a distinct name and directory.
 # Restart only our private server for the complete numeric-session scenario.
+numeric_trace_offset=$(wc -l < "$TMP/.local/state/tmux/sessions/trace.log")
 tmux kill-server
 SOCKET="$TMP/numeric"
 printf '#!/bin/sh\nexec %s -S %s "$@"\n' "$TMUX_BIN" "$SOCKET" > "$TMP/bin/tmux"
@@ -299,7 +394,7 @@ wait_restored() {
     fi
     sleep 0.05
   done
-  cat "$TMP/from-zero.out" "$TMP/.local/state/tmux/sessions/restore.log" >&2
+  cat "$TMP/from-zero.out" "$TMP/.local/state/tmux/sessions/trace.log" >&2
   echo "FAIL: restore did not finish for $target" >&2
   return 1
 }
@@ -375,6 +470,6 @@ done
 wait_restored 0 saved-0-a
 check_numeric 0 saved-0-a
 [[ $(tmux list-sessions -F '#{session_name}' | sort) == $'0\n1\n2\n3' ]]
-[[ ! -s $TMP/.local/state/tmux/sessions/restore.log ]]
+tail -n +"$((numeric_trace_offset + 1))" "$TMP/.local/state/tmux/sessions/trace.log" | jq -s -e 'all(.[]; .event != "process_failed")' > /dev/null
 
 echo 'PASS: tsave/tload preserve names, cwd, panes, colors, borders, numeric targets, and history from session 0 with real hooks'

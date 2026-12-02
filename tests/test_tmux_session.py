@@ -24,6 +24,29 @@ tmux_session = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tmux_session)
 
 
+class TraceCLITests(unittest.TestCase):
+    def test_rotation_preserves_history_and_bounds_archives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / ".local/state/tmux/sessions"
+            root.mkdir(parents=True)
+            for i in range(6):
+                marker = json.dumps({"marker": i}) + "\n"
+                (root / "trace.log").write_text(marker * (tmux_session.LOG_BYTES // len(marker) + 1))
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPT), "info", "absent"],
+                    env={**os.environ, "HOME": tmp}, capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 1)
+                entries = [json.loads(line) for line in (root / "trace.log").read_text().splitlines()]
+                failure = entries[-1]
+                self.assertEqual(failure["event"], "process_failed")
+                self.assertEqual(failure["error_type"], "FileNotFoundError")
+                self.assertTrue(failure["frames"])
+                self.assertEqual((root / "trace.log.1").read_text().splitlines()[0], marker.strip())
+            self.assertEqual(len(list(root.glob("trace.log*"))), 5)
+            self.assertEqual(json.loads((root / "trace.log.4").read_text().splitlines()[0])["marker"], 2)
+
+
 class RestoreCommandTests(unittest.TestCase):
     def test_direct_bob(self):
         self.assertEqual(tmux_session.restorable_command({"command": "bob"}), "bob")
@@ -245,6 +268,7 @@ class BatchRestoreTests(unittest.TestCase):
             patch.object(tmux_session.subprocess, "Popen") as popen,
             redirect_stdout(io.StringIO()) as out,
         ):
+            popen.return_value.pid = 12345
             if missing:
                 with self.assertRaises(FileNotFoundError):
                     tmux_session.main()
@@ -259,7 +283,8 @@ class BatchRestoreTests(unittest.TestCase):
         )
         prompt.assert_called_once()
         popen.assert_called_once()
-        self.assertEqual(popen.call_args.args[0][2:], ["apply", "1", "2", "3"])
+        self.assertEqual(popen.call_args.args[0][2:6], ["apply", "1", "2", "3"])
+        self.assertEqual(popen.call_args.args[0][6:], ["--trace-id", tmux_session.TRACE_ID])
         self.assertTrue(popen.call_args.kwargs["start_new_session"])
         self.assertIn("unsaved changes will be destroyed", output)
         self.assertIn("Allowlisted interactive commands", output)
@@ -374,7 +399,11 @@ class PreviewInterfaceTests(unittest.TestCase):
         return {"index": index, "name": name, "layout": "x", "panes": panes}
 
     def run_declined(self, args, answer):
-        before_files = {p: p.read_bytes() for p in self.saved.rglob("*") if p.is_file()}
+        # Declining preserves snapshots and history; diagnostics still append.
+        before_files = {
+            p: p.read_bytes() for p in self.saved.rglob("*")
+            if p.is_file() and p.name not in {"trace.log", "trace.lock"}
+        }
         before_live = self.tm(
             "list-panes",
             "-a",
@@ -392,7 +421,10 @@ class PreviewInterfaceTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             before_files,
-            {p: p.read_bytes() for p in self.saved.rglob("*") if p.is_file()},
+            {
+                p: p.read_bytes() for p in self.saved.rglob("*")
+                if p.is_file() and p.name not in {"trace.log", "trace.lock"}
+            },
         )
         self.assertEqual(
             before_live,
@@ -601,10 +633,12 @@ class BackupRestoreTests(unittest.TestCase):
                 patch.object(tmux_session.subprocess, "Popen") as popen,
                 redirect_stdout(io.StringIO()),
             ):
+                popen.return_value.pid = 12345
                 tmux_session.main()
         command = popen.call_args.args[0]
         self.assertEqual(
-            command[2:], ["apply", "0", "--from", str(directory / f"{times[0]}.json")]
+            command[2:], ["apply", "0", "--trace-id", tmux_session.TRACE_ID,
+                          "--from", str(directory / f"{times[0]}.json")]
         )
 
     def test_apply_restores_from_the_given_file(self):
