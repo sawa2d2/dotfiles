@@ -28,17 +28,23 @@ run_tpath
 [[ $(tmux show-options -wv -t test:0 pane-border-status) == top ]]
 [[ $(tmux show-options -wv -t test:0 pane-border-format) == '#{pane_index} #{pane_current_path}' ]]
 
-run_tpath off
+run_tpath
 [[ $(cat "$TMP/result") == 0 ]]
 [[ $(tmux show-options -wv -t test:0 pane-border-status) == off ]]
 [[ $(tmux show-options -wv -t test:0 pane-border-format) == '#{pane_index} #{pane_current_path}' ]]
 
-run_tpath invalid
-[[ $(cat "$TMP/result") == 2 ]]
-[[ $(cat "$TMP/output") == 'Usage: tpath [off]' ]]
-run_tpath off extra
-[[ $(cat "$TMP/result") == 2 ]]
+tmux set-option -w -t test:0 pane-border-status bottom
+run_tpath
+[[ $(cat "$TMP/result") == 0 ]]
 [[ $(tmux show-options -wv -t test:0 pane-border-status) == off ]]
+[[ $(tmux show-options -wv -t test:0 pane-border-format) == '#{pane_index} #{pane_current_path}' ]]
+
+for args in off invalid 'off extra'; do
+  run_tpath "$args"
+  [[ $(cat "$TMP/result") == 2 ]]
+  [[ $(cat "$TMP/output") == 'Usage: tpath' ]]
+  [[ $(tmux show-options -wv -t test:0 pane-border-status) == off ]]
+done
 
 [[ $(tmux show-options -wv -t test:1 pane-border-status) == bottom ]]
 [[ $(tmux show-options -wv -t test:1 pane-border-format) == 'other #{pane_title}' ]]
@@ -53,4 +59,4 @@ if "$ROOT/bin/tmux-bin/tpath" > "$TMP/output" 2>&1; then
 fi
 [[ $(cat "$TMP/output") == 'tpath: run inside tmux' ]]
 
-echo 'PASS: tpath enables and hides current-window paths without affecting other windows or global options'
+echo 'PASS: tpath toggles current-window paths and rejects arguments without affecting other windows or global options'
