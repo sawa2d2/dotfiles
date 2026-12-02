@@ -700,7 +700,7 @@ def main():
             print("Cancelled.")
             return
     snapshots = [load(session, source) for session in names]
-    for session, data in zip(names, snapshots, strict=True):
+    for session, data in zip(names, snapshots):  # noqa: B905 - Python 3.9; lengths match by construction.
         print(
             f"Restore session {session} saved {data['saved_at']} ({len(data['windows'])} windows)?"
         )
