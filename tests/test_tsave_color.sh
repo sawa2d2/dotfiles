@@ -25,10 +25,26 @@ bash "$ROOT/bin/tcolor" -t colored violet
 expected_bg=$(option colored @color_bg)
 [[ -n $expected_bg ]]
 
+# Different windows keep their own borders, including literal format whitespace.
+border_format=$'  #[fg=green]#{pane_index}: #{pane_title}\t"quoted" \\ ; 雪\nnext\n\n'
+tmux set-option -w -t colored:1 pane-border-status top
+tmux set-option -w -t colored:1 pane-border-format "$border_format"
+tmux split-window -d -h -t colored:1
+tmux new-window -d -t colored:2 -n bottom
+tmux set-option -w -t colored:2 pane-border-status bottom
+tmux set-option -w -t colored:2 pane-border-format ''
+tmux new-window -d -t colored:3 -n inherited
+tmux show-options -gwv pane-border-format > "$TMP/global-format"
+
 bash "$ROOT/bin/tmux-bin/tsave" colored > /dev/null
 bash "$ROOT/bin/tmux-bin/tsave" plain > /dev/null
 [[ $(jq -r .color "$TMP/.local/state/tmux/sessions/colored.json") == violet ]]
 [[ $(jq -r .color "$TMP/.local/state/tmux/sessions/plain.json") == null ]]
+[[ $(jq -r '.windows[]."pane-border-status"' "$TMP/.local/state/tmux/sessions/colored.json") == $'top\nbottom\noff' ]]
+printf '%s' "$border_format" > "$TMP/format"
+jq -j '.windows[0]."pane-border-format"' "$TMP/.local/state/tmux/sessions/colored.json" > "$TMP/saved-format"
+cmp "$TMP/format" "$TMP/saved-format"
+[[ $(jq -r '.windows[1]."pane-border-format"' "$TMP/.local/state/tmux/sessions/colored.json") == '' ]]
 
 # Multiple numeric session names are saved together, including their colors.
 for session in 1 2 3; do
@@ -58,15 +74,44 @@ fi
 # Restoring recreates the session and reapplies the saved variant.
 tmux set-option -u -t colored @color_variant
 tmux set-option -u -t colored @color_bg
-python3 "$ROOT/bin/tmux-bin/tmux-session" apply colored
+old_id=$(tmux display-message -p -t colored '#{session_id}')
+bash "$ROOT/bin/tmux-bin/tload" -y colored > "$TMP/restore.out"
+for ((attempt = 0; attempt < 100; attempt++)); do
+  [[ $(tmux display-message -p -t colored '#{session_id}') == "$old_id" ]] || break
+  sleep 0.05
+done
+[[ $(tmux display-message -p -t colored '#{session_id}') != "$old_id" ]]
 [[ $(option colored @color_variant) == violet ]]
 [[ $(option colored @color_bg) == "$expected_bg" ]]
+[[ $(tmux show-options -wv -t colored:1 pane-border-status) == top ]]
+[[ $(tmux show-options -wv -t colored:2 pane-border-status) == bottom ]]
+[[ $(tmux show-options -wv -t colored:3 pane-border-status) == off ]]
+printf '%s\n' "$border_format" > "$TMP/expected-format"
+tmux show-options -wv -t colored:1 pane-border-format > "$TMP/restored-format"
+cmp "$TMP/expected-format" "$TMP/restored-format"
+[[ $(tmux show-options -wv -t colored:2 pane-border-format) == '' ]]
+tmux show-options -wv -t colored:3 pane-border-format > "$TMP/inherited-format"
+cmp "$TMP/global-format" "$TMP/inherited-format"
+[[ $(tmux show-options -Awv -t plain pane-border-status) == off ]]
+[[ $(tmux show-options -gwv pane-border-status) == off ]]
+tmux show-options -gwv pane-border-format > "$TMP/current-global-format"
+cmp "$TMP/global-format" "$TMP/current-global-format"
 
+# Old snapshots omit both fields and retain the current inherited defaults.
+jq 'del(.windows[]."pane-border-status", .windows[]."pane-border-format")' \
+  "$TMP/.local/state/tmux/sessions/plain.json" > "$TMP/old.json"
+mv "$TMP/old.json" "$TMP/.local/state/tmux/sessions/plain.json"
+tmux set-option -gw pane-border-status bottom
+tmux set-option -gw pane-border-format 'legacy #{pane_index}'
 python3 "$ROOT/bin/tmux-bin/tmux-session" apply plain
 [[ -z $(option plain @color_variant) && -z $(option plain @color_bg) ]]
+[[ $(tmux show-options -Awv -t plain pane-border-status) == bottom ]]
+[[ $(tmux show-options -Awv -t plain pane-border-format) == 'legacy #{pane_index}' ]]
+[[ $(tmux show-options -wv -t colored:1 pane-border-status) == top ]]
+[[ $(tmux show-options -wv -t colored:3 pane-border-status) == off ]]
 
 # default clears the recorded variant.
 bash "$ROOT/bin/tcolor" -t colored default
 [[ -z $(option colored @color_variant) ]]
 
-echo 'PASS: tsave saves single, multiple, and current sessions; tload reapplies colors'
+echo 'PASS: tsave saves single, multiple, and current sessions; tload restores colors and per-window pane borders, including old snapshots'

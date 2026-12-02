@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (($# > 1)) || { (($# == 1)) && [[ $1 != off ]]; }; then
+  echo 'Usage: tpath [off]' >&2
+  exit 2
+fi
+
+if [[ -z ${TMUX_PANE:-} ]]; then
+  echo 'tpath: run inside tmux' >&2
+  exit 1
+fi
+
+window=$(tmux display-message -p -t "$TMUX_PANE" '#{window_id}')
+if [[ ${1:-} == off ]]; then
+  exec tmux set-option -w -t "$window" pane-border-status off
+fi
+
+tmux set-option -w -t "$window" pane-border-format '#{pane_index} #{pane_current_path}'
+exec tmux set-option -w -t "$window" pane-border-status top

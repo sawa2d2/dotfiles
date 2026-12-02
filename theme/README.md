@@ -34,6 +34,14 @@ current global color again. New sessions inherit the global color set by
 `./theme/sync <variant>` unless explicitly overridden.
 `tsave` stores the session's variant by name and `tload` reapplies it, so a
 restored session follows later theme color changes.
+Snapshots also preserve each window's effective `pane-border-status` and
+literal `pane-border-format`, restoring them only on that window. Older
+snapshots without these fields inherit the current defaults.
+
+Inside tmux, run `tpath` to show each pane's index and current directory above
+the panes in the current window (`#{pane_index} #{pane_current_path}`). Run
+`tpath off` to hide that window's pane border status. Other windows and global
+options are unchanged; `tsave`/`tload` preserve this display per window.
 
 The Bash and Zsh `fzf` functions read tmux's session accent and selected colors
 at launch and override only fzf's highlight, prompt, pointer and selection

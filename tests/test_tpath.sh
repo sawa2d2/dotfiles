@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+TMP=$(mktemp -d)
+SOCKET="$TMP/s"
+trap 'tmux -S "$SOCKET" kill-server 2> /dev/null || true; rm -rf "$TMP"' EXIT
+
+# Route the command and its subprocesses to a private server and configuration.
+mkdir "$TMP/bin"
+printf '#!/bin/sh\nexec %s -S %s "$@"\n' "$(command -v tmux)" "$SOCKET" > "$TMP/bin/tmux"
+chmod +x "$TMP/bin/tmux"
+export PATH="$TMP/bin:$PATH" HOME="$TMP"
+unset TMUX TMUX_PANE
+tmux -f /dev/null new-session -d -s test
+tmux new-window -t test:1
+tmux set-option -w -t test:1 pane-border-status bottom
+tmux set-option -w -t test:1 pane-border-format 'other #{pane_title}'
+tmux show-options -gwv pane-border-status > "$TMP/global-status"
+tmux show-options -gwv pane-border-format > "$TMP/global-format"
+
+# Invoke from window 0 even though window 1 is selected in the session.
+run_tpath() {
+  tmux run-shell -t test:0 "TMUX_PANE='#{pane_id}' '$ROOT/bin/tmux-bin/tpath' $* > '$TMP/output' 2>&1; echo \$? > '$TMP/result'"
+}
+run_tpath
+[[ $(cat "$TMP/result") == 0 ]]
+[[ $(tmux show-options -wv -t test:0 pane-border-status) == top ]]
+[[ $(tmux show-options -wv -t test:0 pane-border-format) == '#{pane_index} #{pane_current_path}' ]]
+
+run_tpath off
+[[ $(cat "$TMP/result") == 0 ]]
+[[ $(tmux show-options -wv -t test:0 pane-border-status) == off ]]
+[[ $(tmux show-options -wv -t test:0 pane-border-format) == '#{pane_index} #{pane_current_path}' ]]
+
+run_tpath invalid
+[[ $(cat "$TMP/result") == 2 ]]
+[[ $(cat "$TMP/output") == 'Usage: tpath [off]' ]]
+run_tpath off extra
+[[ $(cat "$TMP/result") == 2 ]]
+[[ $(tmux show-options -wv -t test:0 pane-border-status) == off ]]
+
+[[ $(tmux show-options -wv -t test:1 pane-border-status) == bottom ]]
+[[ $(tmux show-options -wv -t test:1 pane-border-format) == 'other #{pane_title}' ]]
+tmux show-options -gwv pane-border-status > "$TMP/current-global-status"
+tmux show-options -gwv pane-border-format > "$TMP/current-global-format"
+cmp "$TMP/global-status" "$TMP/current-global-status"
+cmp "$TMP/global-format" "$TMP/current-global-format"
+
+if "$ROOT/bin/tmux-bin/tpath" > "$TMP/output" 2>&1; then
+  echo 'FAIL: tpath accepted invocation outside a tmux pane' >&2
+  exit 1
+fi
+[[ $(cat "$TMP/output") == 'tpath: run inside tmux' ]]
+
+echo 'PASS: tpath enables and hides current-window paths without affecting other windows or global options'

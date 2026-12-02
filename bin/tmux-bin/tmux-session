@@ -17,6 +17,7 @@ DIR = Path.home() / ".local/state/tmux/sessions"
 TCOLOR = Path(__file__).resolve().parents[1] / "tcolor"
 # Recent snapshots kept per session, in case the main file is lost or overwritten.
 HISTORY_LIMIT = 5
+PANE_BORDER_OPTIONS = ("pane-border-status", "pane-border-format")
 
 # Only relaunch explicitly approved interactive applications.
 RESTORABLE_COMMANDS = frozenset(
@@ -53,11 +54,12 @@ def restorable_command(pane):
     return None
 
 
-def tm(*args):
+def tm(*args, preserve_newlines=False):
     p = subprocess.run(["tmux", *map(str, args)], capture_output=True, text=True)
     if p.returncode:
         raise RuntimeError(p.stderr.strip() or "tmux command failed")
-    return p.stdout.rstrip("\n")
+    # Option values may themselves end in newlines; remove only tmux's delimiter.
+    return p.stdout.removesuffix("\n") if preserve_newlines else p.stdout.rstrip("\n")
 
 
 def records(*args, fields):
@@ -272,6 +274,19 @@ def snapshot(name):
                 "active": active == "1",
                 "width": int(width),
                 "height": int(height),
+                **{
+                    option: tm(
+                        "show-options",
+                        "-A",
+                        "-w",
+                        "-v",
+                        "-t",
+                        wid,
+                        option,
+                        preserve_newlines=True,
+                    )
+                    for option in PANE_BORDER_OPTIONS
+                },
                 "panes": panes,
             }
         )
@@ -327,6 +342,16 @@ def load(name, source=None):
             window.get("layout"), str
         ):
             raise ValueError("Invalid window metadata")
+        if "pane-border-status" in window and window["pane-border-status"] not in (
+            "off",
+            "top",
+            "bottom",
+        ):
+            raise ValueError("Invalid pane-border-status")
+        if "pane-border-format" in window and not isinstance(
+            window["pane-border-format"], str
+        ):
+            raise ValueError("Invalid pane-border-format")
         panes = window.get("panes")
         if not isinstance(panes, list) or not 1 <= len(panes) <= 100:
             raise ValueError("Invalid pane list")
@@ -482,6 +507,9 @@ def apply(name, source=None):
                     "#{window_id}",
                 )
             tm("set-option", "-w", "-t", wid, "automatic-rename", "off")
+            for option in PANE_BORDER_OPTIONS:
+                if option in window:
+                    tm("set-option", "-w", "-t", wid, option, window[option])
             # Pane indexes change as splits are inserted and layouts are applied.
             # Track stable pane IDs so each saved cwd ends up at its saved position.
             original_id = tm("display-message", "-p", "-t", wid, "#{pane_id}")
