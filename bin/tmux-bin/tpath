@@ -16,5 +16,6 @@ if [[ $(tmux show-options -Awv -t "$window" pane-border-status) != off ]]; then
   exec tmux set-option -w -t "$window" pane-border-status off
 fi
 
-tmux set-option -w -t "$window" pane-border-format '#{pane_index} #{pane_current_path}'
+home_pattern=$(printf '%s' "$HOME" | sed 's/[][\\.^$*+?(){}|]/\\&/g')
+tmux set-option -w -t "$window" pane-border-format "#{pane_index} #{s|^${home_pattern}$|~|;s|^${home_pattern}/|~/|:pane_current_path}"
 exec tmux set-option -w -t "$window" pane-border-status top
