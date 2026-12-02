@@ -49,12 +49,14 @@ cmp "$TMP/format" "$TMP/saved-format"
 # Multiple numeric session names are saved together, including their colors.
 for session in 1 2 3; do
   tmux new-session -d -s "$session"
+  tmux rename-window -t "=$session:1" "saved-$session"
 done
 bash "$ROOT/bin/tcolor" -t 2 violet
 bash "$ROOT/bin/tmux-bin/tsave" 1 2 3 > "$TMP/multiple.out"
 [[ $(wc -l < "$TMP/multiple.out") -eq 3 ]]
 for session in 1 2 3; do
   [[ $(jq -r .session "$TMP/.local/state/tmux/sessions/$session.json") == "$session" ]]
+  [[ $(jq -r '.windows[0].name' "$TMP/.local/state/tmux/sessions/$session.json") == "saved-$session" ]]
   [[ $(find "$TMP/.local/state/tmux/sessions/history/$session" -name '*.json' | wc -l) -eq 1 ]]
 done
 [[ $(jq -r .color "$TMP/.local/state/tmux/sessions/2.json") == violet ]]
@@ -64,12 +66,59 @@ tmux new-session -d -s current
 tmux run-shell -t current "bash '$ROOT/bin/tmux-bin/tsave' > '$TMP/current.out' 2>&1"
 [[ $(jq -r .session "$TMP/.local/state/tmux/sessions/current.json") == current ]]
 
-# Other actions still reject multiple sessions before changing anything.
-if python3 "$ROOT/bin/tmux-bin/tmux-session" apply colored plain > "$TMP/error.out" 2>&1; then
-  echo 'FAIL: apply accepted multiple sessions' >&2
+# Missing snapshots and cancellation must leave all live sessions untouched,
+# without creating absent sessions from empty state.
+id_1=$(tmux display-message -p -t '=1:' '#{session_id}')
+id_3=$(tmux display-message -p -t '=3:' '#{session_id}')
+tmux rename-window -t '=1:1' dirty-1
+tmux rename-window -t '=3:1' dirty-3
+tmux kill-session -t '=2'
+tmux new-session -d -s 999
+id_999=$(tmux display-message -p -t '=999:' '#{session_id}')
+if bash "$ROOT/bin/tmux-bin/tload" -y 1 2 999 > "$TMP/error.out" 2>&1; then
+  echo 'FAIL: tload accepted a missing snapshot' >&2
   exit 1
 fi
-[[ $(cat "$TMP/error.out") == *'only save accepts multiple sessions'* ]]
+[[ $(cat "$TMP/error.out") == *999.json* ]]
+printf 'n\n' | bash "$ROOT/bin/tmux-bin/tload" 1 2 3 > "$TMP/cancel.out"
+[[ $(cat "$TMP/cancel.out") == *Cancelled.* ]]
+[[ $(tmux display-message -p -t '=1:' '#{session_id}') == "$id_1" ]]
+[[ $(tmux display-message -p -t '=3:' '#{session_id}') == "$id_3" ]]
+[[ $(tmux display-message -p -t '=999:' '#{session_id}') == "$id_999" ]]
+[[ $(tmux display-message -p -t '=1:1' '#{window_name}') == dirty-1 ]]
+[[ $(tmux display-message -p -t '=3:1' '#{window_name}') == dirty-3 ]]
+if tmux has-session -t '=2' 2>/dev/null; then
+  echo 'FAIL: tload created a session before confirmation' >&2
+  exit 1
+fi
+
+# Replacing the invoking session first must not interrupt the remaining restores.
+tmux send-keys -t '=1:1' -l "bash '$ROOT/bin/tmux-bin/tload' 1 2 3 -y > '$TMP/batch.out' 2>&1"
+tmux send-keys -t '=1:1' Enter
+for ((attempt = 0; attempt < 100; attempt++)); do
+  [[ $(tmux display-message -p -t '=3:1' '#{window_name}') == saved-3 ]] && break
+  sleep 0.05
+done
+if ((attempt == 100)); then
+  cat "$TMP/batch.out" "$TMP/.local/state/tmux/sessions/restore.log" >&2
+  exit 1
+fi
+for session in 1 2 3; do
+  [[ $(tmux display-message -p -t "=$session:1" '#{window_name}') == "saved-$session" ]]
+done
+[[ $(tmux display-message -p -t '=1:' '#{session_id}') != "$id_1" ]]
+[[ $(tmux display-message -p -t '=3:' '#{session_id}') != "$id_3" ]]
+[[ $(option 2 @color_variant) == violet ]]
+
+# No arguments still restore the invoking current session.
+current_id=$(tmux display-message -p -t current '#{session_id}')
+tmux send-keys -t current:1 -l "bash '$ROOT/bin/tmux-bin/tload' -y > '$TMP/current-restore.out' 2>&1"
+tmux send-keys -t current:1 Enter
+for ((attempt = 0; attempt < 100; attempt++)); do
+  [[ $(tmux display-message -p -t current '#{session_id}') == "$current_id" ]] || break
+  sleep 0.05
+done
+[[ $(tmux display-message -p -t current '#{session_id}') != "$current_id" ]]
 
 # Restoring recreates the session and reapplies the saved variant.
 tmux set-option -u -t colored @color_variant
@@ -114,4 +163,4 @@ python3 "$ROOT/bin/tmux-bin/tmux-session" apply plain
 bash "$ROOT/bin/tcolor" -t colored default
 [[ -z $(option colored @color_variant) ]]
 
-echo 'PASS: tsave saves single, multiple, and current sessions; tload restores colors and per-window pane borders, including old snapshots'
+echo 'PASS: tsave/tload handle single, multiple, and current sessions; batch preflight/cancellation, colors, and pane borders are preserved'

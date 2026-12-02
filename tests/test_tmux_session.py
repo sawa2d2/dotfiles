@@ -215,6 +215,85 @@ class ArgumentTests(unittest.TestCase):
                 info.assert_called_once_with("demo")
 
 
+class BatchRestoreTests(unittest.TestCase):
+    def run_restore(self, arguments, *, answer="y", missing=None):
+        def load(name, source=None):
+            if name == missing:
+                raise FileNotFoundError(name)
+            return {
+                "saved_at": "2026-12-02",
+                "windows": [{"panes": [{"command": "nvim"}]}],
+            }
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(tmux_session, "DIR", Path(tmp)),
+            patch.object(tmux_session.sys, "argv", ["tmux-session", *arguments]),
+            patch.object(tmux_session, "load", side_effect=load) as loaded,
+            patch.object(tmux_session, "exists", return_value=True),
+            patch("builtins.input", return_value=answer) as prompt,
+            patch.object(tmux_session.subprocess, "Popen") as popen,
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            if missing:
+                with self.assertRaises(FileNotFoundError):
+                    tmux_session.main()
+            else:
+                tmux_session.main()
+        return loaded, prompt, popen, out.getvalue()
+
+    def test_batch_confirms_once_and_launches_one_detached_worker(self):
+        loaded, prompt, popen, output = self.run_restore(["restore", "1", "2", "3"])
+        self.assertEqual(
+            [call.args[0] for call in loaded.call_args_list], ["1", "2", "3"]
+        )
+        prompt.assert_called_once()
+        popen.assert_called_once()
+        self.assertEqual(popen.call_args.args[0][2:], ["apply", "1", "2", "3"])
+        self.assertTrue(popen.call_args.kwargs["start_new_session"])
+        self.assertIn("unsaved changes will be destroyed", output)
+        self.assertIn("Allowlisted interactive commands", output)
+        self.assertIn("AI CLI sessions will start fresh", output)
+
+    def test_yes_before_or_after_names(self):
+        for arguments in (
+            ["restore", "-y", "1", "2", "3"],
+            ["restore", "1", "2", "3", "-y"],
+        ):
+            with self.subTest(arguments=arguments):
+                _, prompt, popen, _ = self.run_restore(arguments)
+                prompt.assert_not_called()
+                popen.assert_called_once()
+
+    def test_missing_snapshot_does_not_prompt_or_launch(self):
+        _, prompt, popen, _ = self.run_restore(["restore", "1", "2", "3"], missing="3")
+        prompt.assert_not_called()
+        popen.assert_not_called()
+
+    def test_cancellation_does_not_launch(self):
+        _, prompt, popen, output = self.run_restore(
+            ["restore", "1", "2", "3"], answer="n"
+        )
+        prompt.assert_called_once()
+        popen.assert_not_called()
+        self.assertIn("Cancelled.", output)
+
+    def test_single_target_interfaces_reject_multiple_names(self):
+        for arguments in (
+            ["restore", "--backup", "1", "2"],
+            ["info", "1", "2"],
+            ["activate", "1", "2"],
+            ["apply", "1", "2", "--from", "snapshot.json"],
+        ):
+            with (
+                self.subTest(arguments=arguments),
+                patch.object(tmux_session.sys, "argv", ["tmux-session", *arguments]),
+                redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit),
+            ):
+                tmux_session.main()
+
+
 class BackupRestoreTests(unittest.TestCase):
     def make_backups(self, root, name, times):
         directory = root / "history" / name

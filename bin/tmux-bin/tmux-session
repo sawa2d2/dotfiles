@@ -107,7 +107,7 @@ def working_directory(cwd):
 def exists(name):
     return (
         subprocess.run(
-            ["tmux", "has-session", "-t", name], capture_output=True
+            ["tmux", "has-session", "-t", f"={name}"], capture_output=True
         ).returncode
         == 0
     )
@@ -232,7 +232,7 @@ def snapshot_pane(index, cwd, active, command, pid, pane_id):
 
 
 def snapshot(name):
-    sid = tm("display-message", "-p", "-t", name, "#{session_id}")
+    sid = tm("display-message", "-p", "-t", f"={name}:", "#{session_id}")
     windows = []
     for wid, idx, title, layout, active, width, height in records(
         "list-windows",
@@ -451,7 +451,7 @@ def apply(name, source=None):
     stage = f"__tload_{os.getpid()}"
     previous = f"__tload_old_{os.getpid()}"
     old_id = (
-        tm("display-message", "-p", "-t", name, "#{session_id}")
+        tm("display-message", "-p", "-t", f"={name}:", "#{session_id}")
         if exists(name)
         else None
     )
@@ -647,7 +647,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action", choices=["save", "restore", "apply", "info", "activate"])
     p.add_argument(
-        "session", nargs="*", help="defaults to current session; save accepts multiple"
+        "session",
+        nargs="*",
+        help="defaults to current session; save/restore accept multiple",
     )
     p.add_argument("-y", "--yes", action="store_true", help="skip confirmation")
     p.add_argument(
@@ -660,22 +662,32 @@ def main():
     p.add_argument("--from", dest="source", type=Path, help=argparse.SUPPRESS)
     # Accept -y before or after the session name (e.g. tload -y name).
     args = p.parse_intermixed_args()
-    if args.action != "save" and len(args.session) > 1:
-        p.error("only save accepts multiple sessions")
+    multiple = len(args.session) > 1
+    if args.action in {"info", "activate"} and multiple:
+        p.error(f"{args.action} accepts only one session")
+    if args.backup and multiple:
+        p.error("--backup accepts only one session")
+    if args.source and (args.action != "apply" or multiple):
+        p.error("--from is only for applying one session")
     if args.action == "activate":
         if not args.session:
             raise ValueError("activate requires a window ID")
         activate(args.session[0])
         return
     name = args.session[0] if args.session else current()
+    names = args.session or [name]
     if args.backup and args.action != "restore":
         raise ValueError("--backup is only for restoring")
     if args.action == "save":
-        for session in args.session or [name]:
+        for session in names:
             save(session)
         return
     if args.action == "apply":
-        apply(name, args.source)
+        # One detached worker must survive replacement of the invoking session.
+        for session in names:
+            load(session, args.source)
+        for session in names:
+            apply(session, args.source)
         return
     if args.action == "info":
         load(name)
@@ -687,16 +699,18 @@ def main():
         if source is None:
             print("Cancelled.")
             return
-    data = load(name, source)
-    print(
-        f"Restore session {name} saved {data['saved_at']} ({len(data['windows'])} windows)?"
-    )
-    if exists(name):
+    snapshots = [load(session, source) for session in names]
+    for session, data in zip(names, snapshots, strict=True):
+        print(
+            f"Restore session {session} saved {data['saved_at']} ({len(data['windows'])} windows)?"
+        )
+    if any(exists(session) for session in names):
         print(
             "WARNING: Existing panes, processes, and unsaved changes will be destroyed."
         )
     if any(
         restorable_command(pane) is not None
+        for data in snapshots
         for w in data["windows"]
         for pane in w["panes"]
     ):
@@ -715,7 +729,7 @@ def main():
                 sys.executable,
                 str(Path(__file__).resolve()),
                 "apply",
-                name,
+                *names,
                 *(["--from", str(source)] if source else []),
             ],
             stdin=subprocess.DEVNULL,
@@ -723,7 +737,7 @@ def main():
             stderr=log,
             start_new_session=True,
         )
-    print(f"Restoring {name}; errors: {DIR / 'restore.log'}")
+    print(f"Restoring {', '.join(names)}; errors: {DIR / 'restore.log'}")
 
 
 if __name__ == "__main__":
