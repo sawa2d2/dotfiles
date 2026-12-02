@@ -258,3 +258,87 @@ cat ~/.local/state/tmux/sessions/trace.log* | jq -s --arg id "$trace_id" 'map(se
 A missing `apply_complete` or `activation_complete` can also mean a process was
 killed or the server disappeared before completion; check the last event for
 that invocation. Finite retention may remove early parts of an older invocation.
+
+## Ordinary tmux activity history
+
+The repository tmux config enables event-driven metadata history by default.
+It runs `tmux-activity install` when loaded, assigns a random server-instance
+UUID in `@activity_server`, and replaces index 90 of its hooks on each reload.
+Existing renumber, status, and lazy activation hooks at index 0 remain intact.
+A server restart gets a new UUID even when tmux reuses `$0`, `@0`, or `%0`.
+No installation or reload is performed merely by checking out this change.
+
+`~/.local/state/tmux/activity/trace.log` contains timestamped JSON Lines. It
+uses the same locked rotation writer as snapshot diagnostics: 2 MiB per file,
+plus `.1` through `.4` (about 10 MiB total), mode 0600, append across restarts.
+The directory also contains a mode-0600 last-observation cache and lock for
+each socket-path hash. A replacement server overwrites that socket's cache;
+caches for abandoned socket paths are not automatically deleted. There is no
+polling daemon. Structural hooks query current metadata; they never read the
+terminal or process arguments.
+
+`created`, `changed`, and `closed` records identify the `server`, object `kind`
+and stable `id`. Session names, window names/indexes and session links, pane
+indexes/window IDs/names, current cwd, and tmux's foreground command *name* are
+included where applicable. Panes shared through linked windows retain all
+session links. `@tload_trace` contributes `tload_invocation` while that option
+is available; earlier staging operations and changes after it is removed may
+not carry it. The same invocation can be looked up in the snapshot trace.
+
+`source: observed` and `observed_at` describe a live tmux query; `previous`
+contains the preceding observation. `source: cached` on closure deliberately
+retains the last metadata and its original observation time, even though the
+object is gone. `shell_observed` / `shell_at`, when present, preserve a newer
+shell observation separately from the last tmux query. `trigger` and `targets`
+identify the hook that prompted a query, **not proof of which command caused
+all resulting differences**. Notifications can be delayed and rapid changes
+can coalesce; objects created and destroyed between observations can be missed.
+Commands without a usable tmux hook (notably `swap-window`) become visible
+only at the next hooked observation; an intervening swap back can be missed.
+Pane swaps and window moves do emit supported notifications. No current value
+is invented from a missing object.
+
+The Zsh module adds `preexec`, `precmd`, `chpwd`, and `zshexit` hooks alongside
+existing hooks, once per top-level interactive pane shell. It records
+`command-start`, `command-finish`, `cwd-changed`, and `shell-exit`, including
+shell PID, per-shell sequence, pane ID, cwd, and a conservative first-word
+command name. For example, `cd` in an existing pane and `nvim` launch/return
+are visible. Arguments, assignments, expansions and compound syntax are not
+saved: unsupported first words produce an empty command name; pipelines,
+wrappers, functions and aliases are not resolved to their child executables.
+Finish means the shell returned to its prompt, not necessarily that all child
+processes exited (for example a suspended or background job).
+
+Shell hooks launch short-lived asynchronous writers rather than waiting for
+Python/tmux at each prompt. There is still process-launch overhead. JSON order
+is writer arrival order: `occurred_at` is the shell's Unix-seconds timestamp,
+while `time` is write time; match start/finish by server, pane, shell PID and
+sequence. `observed` is supplied by Zsh; `cached` is separately labelled tmux
+context at write time and can be null after closure. Exit status is the status
+available to the shell hook, which other shell hooks can affect. New pane
+shells load this module normally; an already-running shell needs its module
+loaded after the tmux config is enabled.
+
+```bash
+# Read-only inspection, including cached closure metadata.
+tail -n 40 ~/.local/state/tmux/activity/trace.log
+server_id=PASTE_SERVER_UUID
+pane_id='%0'
+cat ~/.local/state/tmux/activity/trace.log* | jq -s --arg server "$server_id" --arg pane "$pane_id" 'map(select(.server == $server and (.pane_id == $pane or .metadata.id == $pane))) | sort_by(.time)[]'
+# See installed hooks and this server's identity without changing them.
+tmux show-hooks -g
+tmux show-hooks -gw
+tmux show-options -gqv @activity_server
+```
+
+This is a bounded observation history, not a complete process audit or recovery
+system. Crash, SIGKILL, `kill-server`, and normal termination of the **last
+session/server** may prevent final hooks or asynchronous writes. An unavailable
+query records `observation-unavailable` when its writer still runs; it does not
+invent closures. Nested shells, non-Zsh shells, shell `exec`, background children
+and activity inside applications have incomplete or no shell events. There is
+no application waiting-state detection and no buffer recovery. Pane titles,
+terminal contents, arbitrary argv and environment values are excluded; names,
+cwd paths and executable names may still be personal. Metadata containing ASCII
+record/field separators (0x1e/0x1f) is unsupported and fails observation with a
+diagnostic rather than guessing fields. Retention can remove earlier context.

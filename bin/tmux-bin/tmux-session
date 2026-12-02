@@ -2,7 +2,6 @@
 """Manual tmux session snapshots (layouts, directories, foreground commands)."""
 
 import argparse
-import fcntl
 import hashlib
 import json
 import os
@@ -16,6 +15,9 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from tmux_trace import write_record
 
 DIR = Path.home() / ".local/state/tmux/sessions"
 TCOLOR = Path(__file__).resolve().parents[1] / "tcolor"
@@ -41,30 +43,7 @@ def trace(event, **fields):
         event=event,
         **fields,
     )
-    line = json.dumps(entry, ensure_ascii=False) + "\n"
-    try:
-        DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
-        # Open after acquiring the lock: rotation must not strand concurrent writers.
-        with (DIR / "trace.lock").open("a", encoding="utf-8") as lock:
-            os.chmod(lock.name, 0o600)
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            log = DIR / "trace.log"
-            if (
-                log.exists()
-                and log.stat().st_size + len(line.encode("utf-8")) > LOG_BYTES
-            ):
-                for number in range(LOG_ARCHIVES, 0, -1):
-                    source = DIR / (
-                        f"trace.log.{number - 1}" if number > 1 else "trace.log"
-                    )
-                    if source.exists():
-                        source.replace(DIR / f"trace.log.{number}")
-            with log.open("a", encoding="utf-8") as out:
-                os.chmod(log, 0o600)
-                out.write(line)
-    except OSError as error:
-        # Observability must not turn a successful save/restore into a failure.
-        print(f"tmux-session: cannot write trace log: {error}", file=sys.stderr)
+    write_record(DIR, entry, LOG_BYTES, LOG_ARCHIVES)
 
 
 def file_identity(source, raw):
