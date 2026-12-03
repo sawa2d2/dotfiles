@@ -39,9 +39,9 @@ Snapshots also preserve each window's effective `pane-border-status` and
 literal `pane-border-format`, restoring them only on that window. Older
 snapshots without these fields inherit the current defaults.
 
-Inside tmux, run `tpath` to show each pane's index and current directory above
-the panes in the current window (`#{pane_index} #{pane_current_path}`). Run
-`tpath off` to hide that window's pane border status. Other windows and global
+Each pane's index and current directory appear above the panes by default,
+with HOME abbreviated as `~`. Inside tmux, run `tpath` without arguments to
+toggle this display off or on in the current window. Other windows and global
 options are unchanged; `tsave`/`tload` preserve this display per window.
 
 The Bash and Zsh `fzf` functions read tmux's session accent and selected colors
