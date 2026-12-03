@@ -16,6 +16,114 @@ REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "bin/tmux-bin/tmux-activity"
 
 
+@unittest.skipUnless(shutil.which("tmux"), "requires tmux")
+class SnapshotTests(unittest.TestCase):
+    def test_install_and_capture_preserve_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            socket = str(home / "socket")
+            env = dict(os.environ, HOME=directory)
+            env.pop("TMUX", None)
+
+            def tm(*args):
+                return subprocess.check_output(
+                    ["tmux", "-S", socket, *args], env=env, text=True, timeout=15
+                )
+
+            expected = []
+            try:
+                for index in range(2):
+                    # Literal escape-like text must stay distinct from controls.
+                    name = f'session {index} "é" | end'
+                    window = f'window {index} "雪" | end'
+                    cwd = home / (
+                        f'cwd {index} \\037 \\036 \\n \\u001f " 雪 '
+                        + "".join(chr(code) for code in (*range(1, 32), 127))
+                    )
+                    cwd.mkdir()
+                    sid, wid, pid = (
+                        tm(
+                            "-f",
+                            "/dev/null",
+                            "new-session",
+                            "-d",
+                            "-P",
+                            "-F",
+                            "#{session_id} #{window_id} #{pane_id}",
+                            "-s",
+                            name,
+                            "-n",
+                            window,
+                            "-c",
+                            str(cwd),
+                            "sleep 60",
+                        )
+                        .strip()
+                        .split()
+                    )
+                    invocation = f'invocation {index} \\n " \x1e\x1f\n雪'
+                    tm(
+                        "set-option",
+                        "-w",
+                        "-t",
+                        wid,
+                        "@tload_trace",
+                        json.dumps({"invocation": invocation}, ensure_ascii=False),
+                    )
+                    expected.append((sid, wid, pid, name, window, str(cwd), invocation))
+
+                for mode in ("install", "capture"):
+                    args = [socket]
+                    if mode == "capture":
+                        args += [
+                            tm("show-options", "-gqv", "@activity_server").strip(),
+                            "regression",
+                        ]
+                    result = subprocess.run(
+                        [sys.executable, str(SCRIPT), mode, *args],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                events = [
+                    json.loads(line)
+                    for line in (home / ".local/state/tmux/activity/trace.log")
+                    .read_text()
+                    .splitlines()
+                ]
+                metadata = {e["metadata"]["id"]: e["metadata"] for e in events}
+                self.assertEqual(len(events), 6)  # No changes on the second capture.
+                for sid, wid, pid, name, window, cwd, invocation in expected:
+                    self.assertEqual(metadata[sid]["name"], name)
+                    self.assertEqual(metadata[wid]["name"], window)
+                    pane = metadata[pid]
+                    self.assertEqual(pane["window_id"], wid)
+                    self.assertEqual(pane["window_name"], window)
+                    self.assertEqual(pane["cwd"], cwd)
+                    self.assertEqual(pane["command"], "sleep")
+                    self.assertEqual(pane["tload_invocation"], invocation)
+                    self.assertEqual(
+                        pane["links"],
+                        [
+                            {
+                                "session_id": sid,
+                                "session_name": name,
+                                "window_index": "0",
+                            }
+                        ],
+                    )
+            finally:
+                subprocess.run(
+                    ["tmux", "-S", socket, "kill-server"],
+                    env=env,
+                    capture_output=True,
+                    timeout=15,
+                )
+                time.sleep(0.15)
+
+
 @unittest.skipUnless(
     shutil.which("tmux") and shutil.which("zsh"), "requires tmux and zsh"
 )
