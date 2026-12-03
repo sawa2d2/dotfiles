@@ -79,6 +79,12 @@ TMUX
     printf "_PROMPT_GIT_%s='\\\\[\\\\e[1;38;2;%sm\\\\]'\n" \
       "$name" "$rgb"
   done
+  hex=${COLOR_INACTIVE#\#}
+  printf -v rgb '%d;%d;%d' \
+    "0x${hex:0:2}" \
+    "0x${hex:2:2}" \
+    "0x${hex:4:2}"
+  printf "_PROMPT_TIME='\\\\[\\\\e[0;38;2;%sm\\\\]'\n" "$rgb"
   printf "_PROMPT_RESET='\\\\[\\\\e[0m\\\\]'\n"
 } > "$ROOT/theme/generated/bash-prompt.bash"
 
@@ -89,6 +95,7 @@ TMUX
     var="COLOR_GIT_$name"
     printf "_PROMPT_GIT_%s='%s'\n" "$name" "${!var}"
   done
+  printf "_PROMPT_TIME='%s'\n" "$COLOR_INACTIVE"
 } > "$ROOT/theme/generated/zsh-prompt.zsh"
 
 # Generate Vim UI overlay without replacing the colorscheme.

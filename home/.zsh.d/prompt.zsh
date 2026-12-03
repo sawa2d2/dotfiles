@@ -4,8 +4,7 @@
 
 autoload -Uz add-zsh-hook
 
-# Git status colors (shared palette).
-# Load generated Git colors
+# Prompt colors (shared palette).
 if [[ -f "$DOTPATH/theme/generated/zsh-prompt.zsh" ]]; then
     source "$DOTPATH/theme/generated/zsh-prompt.zsh"
 else
@@ -14,6 +13,7 @@ else
     _PROMPT_GIT_STAGED='#70aee0'
     _PROMPT_GIT_MIXED='#e27983'
     _PROMPT_GIT_GONE='#aaaaaa'
+    _PROMPT_TIME='#aaaaaa'
 fi
 
 # Abbreviate the working directory to its last two components.
@@ -100,6 +100,9 @@ _prompt_command_zsh() {
     fi
 
     PROMPT=""
+    if [[ ${_PROMPT_SHOW_TIME:-0} == 1 ]]; then
+        PROMPT="%b%F{${_PROMPT_TIME}}[%D{%H:%M:%S}]%f "
+    fi
 
     # Previous command failed.
     if (( exit_status != 0 )); then

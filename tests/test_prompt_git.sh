@@ -13,6 +13,7 @@ _PROMPT_GIT_DIRTY='<dirty>'
 _PROMPT_GIT_STAGED='<staged>'
 _PROMPT_GIT_MIXED='<mixed>'
 _PROMPT_GIT_GONE='<gone>'
+_PROMPT_TIME='<time>'
 _PROMPT_RESET=''
 COLORS
 sed 's/^/typeset -g /' "$TMP/dot/theme/generated/bash-prompt.bash" > "$TMP/dot/theme/generated/zsh-prompt.zsh"
@@ -113,5 +114,72 @@ expect "$repo" '<gone>(main * +)'
 # No configured upstream keeps the ordinary working tree color.
 git -C "$repo" branch --unset-upstream
 expect "$repo" '<mixed>(main * +)'
+
+# Render real interactive prompts with generated colors in a disposable home.
+mkdir -p "$TMP/render/theme" "$TMP/home" "$TMP/prompt % space"
+cp "$ROOT/theme/sync" "$ROOT/theme/colors.sh" "$TMP/render/theme/"
+HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/home/.config" bash "$TMP/render/theme/sync" > /dev/null
+python3 - "$ROOT" "$TMP" <<'PYTHON'
+import datetime
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+
+root, tmp = sys.argv[1:]
+env = dict(os.environ, HOME=tmp + '/home', DOTPATH=tmp + '/render',
+           TZ='UTC-9', TERM='xterm-256color')
+os.environ['TZ'] = env['TZ']
+time.tzset()
+ansi = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
+for shell, args, hook, variable, native in (
+    ('bash', ['--noprofile', '--norc', '-i'], '_prompt_command', 'PS1', r'\t'),
+    ('zsh', ['-dfi'], '_prompt_command_zsh', 'PROMPT', '%D{%H:%M:%S}'),
+):
+    if not shutil.which(shell):
+        print('SKIP: interactive timestamp rendering in ' + shell)
+        continue
+    prompt_file = root + '/home/.' + shell + '.d/prompt.' + ('bash' if shell == 'bash' else 'zsh')
+    setup = 'source ' + repr(root + '/home/.shell.d/prompt.sh') + '; source ' + repr(prompt_file)
+    before = datetime.datetime.now().strftime('%H:%M:%S')
+    result = subprocess.run([shell] + args, input=setup + '\nfalse\ntrue\nptime\nfalse\ntrue\nptime\nexit\n',
+                            text=True, capture_output=True, env=env,
+                            cwd=tmp + '/prompt % space', check=True)
+    after = datetime.datetime.now().strftime('%H:%M:%S')
+    rendered = ansi.sub('', result.stderr)
+    prompts = re.findall(r'(?:\[(\d{2}:\d{2}:\d{2})\] )?(✘ )?' + re.escape('.../' + os.path.basename(tmp) + '/prompt % space'), rendered)
+    assert len(prompts) == 7, (shell, rendered)
+    assert [failed for _, failed in prompts] == ['', '✘ ', '', '', '✘ ', '', ''], (shell, prompts)
+    assert [bool(stamp) for stamp, _ in prompts] == [False, False, False, True, True, True, False], (shell, prompts)
+    assert all(before <= stamp <= after if before <= after else stamp >= before or stamp <= after
+               for stamp, _ in prompts if stamp), (shell, before, prompts, after)
+    # Grey is explicitly non-bold, and reset before the status/path segment.
+    color = '\x1b[0;38;2;170;170;170m' if shell == 'bash' else '\x1b[0m\x1b[38;2;170;170;170m'
+    assert len(re.findall(re.escape(color) + r'\[\d{2}:\d{2}:\d{2}\]\x1b\[', result.stderr)) == 3, (shell, repr(result.stderr))
+    # Keep native expansion and nonprinting width markers in the prompt value.
+    raw = subprocess.run([shell] + (['--norc', '-c'] if shell == 'bash' else ['-f', '-c']) +
+                         [setup + '; ptime; ' + hook + '; printf "%s" "$' + variable + '"'],
+                         text=True, capture_output=True, env=env,
+                         cwd=tmp + '/prompt % space', check=True).stdout
+    prefix = r'\[\e[0;38;2;170;170;170m\][' + native + r']\[\e[0m\] ' if shell == 'bash' else '%b%F{#aaaaaa}[' + native + ']%f '
+    assert raw.startswith(prefix), (shell, raw)
+    default = subprocess.run([shell] + (['--norc', '-c'] if shell == 'bash' else ['-f', '-c']) +
+                             [setup + '; ' + hook + '; printf "%s" "$' + variable + '"'],
+                             text=True, capture_output=True, env=env,
+                             cwd=tmp + '/prompt % space', check=True).stdout
+    assert raw == prefix + default, (shell, raw, default)
+    # A child shell started while enabled must still begin with timestamps hidden.
+    child_command = [shell] + (['--norc', '-c'] if shell == 'bash' else ['-f', '-c']) + [
+        setup + '; ' + hook + '; printf "%s" "$' + variable + '"']
+    child = subprocess.run([shell, '-c', setup + '; ptime; ' +
+                            ' '.join(shlex.quote(arg) for arg in child_command)],
+                           text=True, capture_output=True, env=env,
+                           cwd=tmp + '/prompt % space', check=True).stdout
+    assert child == default, (shell, child, default)
+    print('PASS: default-hidden timestamp toggle, grey, path and previous status in ' + shell)
+PYTHON
 
 echo 'PASS: prompt Git status matches expected markers in Bash and Zsh'

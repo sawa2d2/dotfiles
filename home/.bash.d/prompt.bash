@@ -15,7 +15,7 @@ if ! declare -F __git_ps1 > /dev/null; then
   done
 fi
 
-# Git prompt colors are generated from theme/colors.sh.
+# Prompt colors are generated from theme/colors.sh.
 source "$DOTPATH/theme/generated/bash-prompt.bash"
 
 # Abbreviate the working directory to its last two components.
@@ -108,8 +108,11 @@ _prompt_command() {
     git_color="$_PROMPT_GIT_CLEAN"
   fi
 
-  # Build prompt, starting with the previous command status.
+  # Optionally prepend native local time, then the previous command status.
   PS1=""
+  if [[ ${_PROMPT_SHOW_TIME:-0} == 1 ]]; then
+    PS1="${_PROMPT_TIME}[\\t]${_PROMPT_RESET} "
+  fi
 
   if ((status != 0)); then
     PS1+="${_PROMPT_GIT_MIXED}✘${_PROMPT_RESET} "

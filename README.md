@@ -91,6 +91,12 @@ added, nor is that of a worktree whose root or `bin/` is owned by another user. 
 DOTFILES_WORKTREE_BIN_REPOS='github.com/sawa2d2/other-repo'
 ```
 
+## Prompt timestamps
+
+Bash and Zsh prompts hide timestamps by default. Run `ptime` to toggle a
+non-bold grey `[HH:MM:SS]` prefix using local time. The toggle affects only the
+current shell; new shells start with timestamps hidden. No setting is saved.
+
 ## VS Code User Settings
 
 `./install` links `home/.config/vscode/settings.json` and `extensions.json` to the VS Code User directory:
