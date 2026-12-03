@@ -19,7 +19,15 @@ cp "$ROOT/theme/sync" "$ROOT/theme/colors.sh" "$TMP/dotfiles/theme/"
 bash "$TMP/dotfiles/theme/sync" violet > /dev/null
 tmux -f "$TMP/dotfiles/theme/generated/tmux.theme.conf" new-session -d -s plain
 tmux new-session -d -s colored
-bash "$ROOT/bin/tcolor" -t colored orange > /dev/null
+# A checkout's command must use its own palette even with another DOTPATH.
+mkdir -p "$TMP/stale/theme"
+printf 'echo "stale palette used" >&2; return 1\n' > "$TMP/stale/theme/colors.sh"
+DOTPATH="$TMP/stale" bash "$ROOT/bin/tcolor" -t colored grey > /dev/null
+# Installed copies of bin/ still find the palette through DOTPATH.
+mkdir -p "$TMP/copied-bin/tmux-bin"
+cp "$ROOT/bin/tcolor" "$TMP/copied-bin/"
+cp "$ROOT/bin/tmux-bin/tmux-status-windows" "$TMP/copied-bin/tmux-bin/"
+bash "$TMP/copied-bin/tcolor" -t colored grey > /dev/null
 
 fail() {
   printf 'FAIL: %s\n--- output ---\n%s\n' "$1" "${out:-}" >&2
@@ -53,11 +61,11 @@ for EDITOR_CMD in vim nvim; do
   [[ $out == '#b1a5e5 #9180d8' ]] || fail "$EDITOR_CMD: global colors"
   # A tcolor session is followed at startup.
   out=$(colors_in colored)
-  [[ $out == '#e9b888 #d98d50' ]] || fail "$EDITOR_CMD: session colors at startup"
+  [[ $out == '#cccccc #999999' ]] || fail "$EDITOR_CMD: session colors at startup"
   # A later tcolor is picked up when the pane regains focus.
   out=$(colors_in colored 'call system("tmux set-option -t colored @color_accent \"#24a86a\"; tmux set-option -t colored @color_selected \"#82cfaa\"")' 'doautocmd FocusGained')
   [[ $out == '#82cfaa #24a86a' ]] || fail "$EDITOR_CMD: session colors on focus"
-  bash "$ROOT/bin/tcolor" -t colored orange > /dev/null
+  bash "$ROOT/bin/tcolor" -t colored grey > /dev/null
 done
 
 # Outside tmux nothing is queried.

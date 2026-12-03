@@ -22,10 +22,24 @@ tmux new-session -d -s plain
 option() { tmux show-options -qv -t "$1" "$2"; }
 
 # tcolor -t targets a session from outside tmux and records its variant.
-bash "$ROOT/bin/tcolor" -t colored violet
-[[ $(option colored @color_variant) == violet ]]
+bash "$ROOT/bin/tcolor" -t colored grey
+[[ $(option colored @color_variant) == grey ]]
 expected_bg=$(option colored @color_bg)
-[[ -n $expected_bg ]]
+[[ $expected_bg == '#999999' ]]
+[[ $(option colored @color_accent) == '#999999' ]]
+[[ $(option colored @color_selected) == '#cccccc' ]]
+[[ -z $(option plain @color_variant) && -z $(option plain @color_bg) ]]
+[[ -z $(tmux show-options -gqv @color_variant) ]]
+# The implicit current-session interface accepts the same variant.
+bash "$ROOT/bin/tcolor" -t colored default
+tmux send-keys -t colored:1 -l "bash '$ROOT/bin/tcolor' grey; touch '$TMP/color-done'"
+tmux send-keys -t colored:1 Enter
+for ((attempt = 0; attempt < 100; attempt++)); do
+  [[ -f $TMP/color-done ]] && break
+  sleep 0.05
+done
+((attempt < 100))
+[[ $(option colored @color_variant) == grey ]]
 
 # Different windows keep their own borders, including literal format whitespace.
 border_format=$'  #[fg=green]#{pane_index}: #{pane_title}\t"quoted" \\ ; 雪\nnext\n\n'
@@ -40,7 +54,7 @@ tmux show-options -gwv pane-border-format > "$TMP/global-format"
 
 bash "$ROOT/bin/tmux-bin/tsave" colored > /dev/null
 bash "$ROOT/bin/tmux-bin/tsave" plain > /dev/null
-[[ $(jq -r .color "$TMP/.local/state/tmux/sessions/colored.json") == violet ]]
+[[ $(jq -r .color "$TMP/.local/state/tmux/sessions/colored.json") == grey ]]
 [[ $(jq -r .color "$TMP/.local/state/tmux/sessions/plain.json") == null ]]
 [[ $(jq -r '.windows[]."pane-border-status"' "$TMP/.local/state/tmux/sessions/colored.json") == $'top\nbottom\noff' ]]
 printf '%s' "$border_format" > "$TMP/format"
@@ -132,8 +146,10 @@ for ((attempt = 0; attempt < 100; attempt++)); do
   sleep 0.05
 done
 [[ $(tmux display-message -p -t colored '#{session_id}') != "$old_id" ]]
-[[ $(option colored @color_variant) == violet ]]
+[[ $(option colored @color_variant) == grey ]]
 [[ $(option colored @color_bg) == "$expected_bg" ]]
+[[ $(option colored @color_accent) == '#999999' ]]
+[[ $(option colored @color_selected) == '#cccccc' ]]
 [[ $(tmux show-options -wv -t colored:1 pane-border-status) == top ]]
 [[ $(tmux show-options -wv -t colored:2 pane-border-status) == bottom ]]
 [[ $(tmux show-options -wv -t colored:3 pane-border-status) == off ]]

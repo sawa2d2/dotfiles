@@ -1,7 +1,7 @@
 # shellcheck disable=SC2034 # the variables are read by the scripts that source this file
 # Shared palette (single source of truth).
 # Theme is selected by the required argument to theme/sync.
-# Available: teal, violet, orange, blue
+# Available: teal, violet, orange, blue, red, green, grey
 
 COLOR_FG='#222222'
 COLOR_ACTIVE='#393939'
@@ -35,6 +35,11 @@ red)
 green)
   COLOR_ACCENT='#24a86a'
   COLOR_SELECTED='#82cfaa'
+  ;;
+grey)
+  COLOR_ACCENT='#999999'
+  COLOR_SELECTED='#cccccc'
+  COLOR_PREFIX='#444444'
   ;;
 *)
   printf 'Unknown theme variant: %s\n' "$THEME_VARIANT" >&2

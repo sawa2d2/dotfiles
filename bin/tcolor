@@ -3,7 +3,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'Usage: tcolor [-t session] <teal|violet|orange|blue|red|green|default>\n' >&2
+  printf 'Usage: tcolor [-t session] <teal|violet|orange|blue|red|green|grey|default>\n' >&2
   exit 2
 }
 # -t lets tmux-session reapply a saved variant to a restored session.
@@ -17,7 +17,7 @@ fi
 
 variant=$1
 case "$variant" in
-teal | violet | orange | blue | red | green | default) ;;
+teal | violet | orange | blue | red | green | grey | default) ;;
 *) usage ;;
 esac
 
@@ -36,18 +36,16 @@ if [[ $variant == default ]]; then
   tmux set-option -u -t "$session" @color_selected
   tmux set-option -u -t "$session" status-style
 else
-  # Prefer the configured checkout path, even when invoked from a copied bin/.
-  if [[ -n ${DOTPATH:-} ]]; then
-    ROOT=$DOTPATH
-  else
-    script=${BASH_SOURCE[0]}
-    while [[ -L $script ]]; do
-      parent=$(cd -P "$(dirname "$script")" && pwd)
-      script=$(readlink "$script")
-      [[ $script = /* ]] || script="$parent/$script"
-    done
-    ROOT=$(cd "$(dirname "$script")/.." && pwd -P)
-  fi
+  # Use this checkout's palette; installed bin/ copies need DOTPATH instead.
+  script=${BASH_SOURCE[0]}
+  while [[ -L $script ]]; do
+    parent=$(cd -P "$(dirname "$script")" && pwd)
+    script=$(readlink "$script")
+    [[ $script = /* ]] || script="$parent/$script"
+  done
+  ROOT=$(cd "$(dirname "$script")/.." && pwd -P)
+  [[ -f "$ROOT/theme/colors.sh" ]] || ROOT=${DOTPATH:-$ROOT}
+  # shellcheck disable=SC2034 # read by the sourced palette
   THEME_VARIANT=$variant
   source "$ROOT/theme/colors.sh"
   # Recorded by name so tsave/tload follow later theme color changes.

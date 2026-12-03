@@ -8,7 +8,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 state_dir="${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles"
 state_file="$state_dir/theme"
 if (($# > 1)); then
-  echo "Usage: $0 [teal|violet|orange|blue|red|green]" >&2
+  echo "Usage: $0 [teal|violet|orange|blue|red|green|grey]" >&2
   exit 2
 fi
 
@@ -32,13 +32,14 @@ else
     '#1192e8') THEME_VARIANT=blue ;;
     '#da4e58') THEME_VARIANT=red ;;
     '#24a86a') THEME_VARIANT=green ;;
+    '#999999') THEME_VARIANT=grey ;;
     esac
   fi
   save_selection=true
 fi
 
 case "$THEME_VARIANT" in
-teal | violet | orange | blue | red | green) ;;
+teal | violet | orange | blue | red | green | grey) ;;
 *)
   echo "Unknown saved theme: $THEME_VARIANT ($state_file)" >&2
   exit 2
