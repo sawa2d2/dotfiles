@@ -228,6 +228,7 @@ fi
 
 DRY_RUN=false
 NO_PULL=false
+FORCE=false
 # Skip Nix even where it is installed.
 # shellcheck disable=SC2034 # read by install-extra
 NO_NIX=false
@@ -237,13 +238,46 @@ for arg in "$@"; do
   --dry-run) DRY_RUN=true ;;
   --no-pull) NO_PULL=true ;;
   --no-nix) NO_NIX=true ;;
+  --force) FORCE=true ;;
   *)
-    echo "Usage: ./install [--dry-run] [--no-nix] [--no-pull]" >&2
+    echo "Usage: ./install [--dry-run] [--no-nix] [--no-pull] [--force]" >&2
     exit 2
     ;;
   esac
 done
 pull_current_branch "$DRY_RUN" "$NO_PULL"
+
+# Keep child repositories independent even when install is a symlink to ours.
+# The script content also invalidates a child's state when its shared installer changes.
+install_key() {
+  git -C "$DOTPATH" rev-parse HEAD
+  git -C "$DOTPATH" hash-object "$DOTPATH/install"
+  printf '%s\n' "$DOTPATH" "$HOME" "${XDG_CONFIG_HOME:-}" "$PATH" "$NO_NIX" \
+    "${HOME_MANAGER_USER:-}" "${HOME_MANAGER_HOME:-}" "${NVM_DIR:-}"
+  uname -sm
+  local tool
+  for tool in nix nvim vim; do
+    command -v "$tool" || true
+  done
+  if [[ -f "$DOTPATH/nix/local.env" ]]; then
+    git -C "$DOTPATH" hash-object "$DOTPATH/nix/local.env"
+  fi
+}
+
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/install"
+state_file="$state_dir/$(printf '%s' "$DOTPATH" | git hash-object --stdin)"
+install_state=$(install_key | git hash-object --stdin)
+install_dirty=$(git -C "$DOTPATH" status --porcelain --untracked-files=all)
+install_skip=false
+INSTALL_FAILED=false
+if [[ $DRY_RUN == false && $FORCE == false && -z "$install_dirty" &&
+      -f "$state_file" && $(cat "$state_file") == "$install_state" ]]; then
+  echo "SKIP: installation unchanged ($DOTPATH)"
+  install_skip=true
+elif [[ $DRY_RUN == false ]]; then
+  # A failed or dirty rerun must never leave a previous success reusable.
+  rm -f -- "$state_file"
+fi
 
 link_file() {
   local src="$1" dst="$2" current='' resolved=''
@@ -257,6 +291,7 @@ link_file() {
     fi
     if [[ -e "$dst" && "$current" != "$DOTPATH/"* && "$resolved" != "$DOTPATH/"* ]]; then
       echo "CONFLICT: $dst" >&2
+      INSTALL_FAILED=true
       return
     fi
     echo "RELINK: $dst -> $src"
@@ -283,11 +318,13 @@ link_file() {
         fi
       else
         echo "CONFLICT: $dst" >&2
+        INSTALL_FAILED=true
         return
       fi
       ;;
     *)
       echo "CONFLICT: $dst" >&2
+      INSTALL_FAILED=true
       return
       ;;
     esac
@@ -298,30 +335,59 @@ link_file() {
     ln -s "$src" "$dst"
   fi
 }
-for src in "$DOTPATH"/home/.[!.]* "$DOTPATH"/home/..?*; do
-  [[ -e "$src" || -L "$src" ]] || continue
-  [[ "${src##*/}" == .config ]] && continue
-  # A symlinked installer denotes a child repository; its shell rc files
-  # extend the parent's startup files instead of replacing them.
-  if [[ -L "$DOTPATH/install" ]]; then
-    case "${src##*/}" in
-    .bashrc | .zshrc) continue ;;
-    esac
+if [[ $install_skip == false ]]; then
+  for src in "$DOTPATH"/home/.[!.]* "$DOTPATH"/home/..?*; do
+    [[ -e "$src" || -L "$src" ]] || continue
+    [[ "${src##*/}" == .config ]] && continue
+    # A symlinked installer denotes a child repository; its shell rc files
+    # extend the parent's startup files instead of replacing them.
+    if [[ -L "$DOTPATH/install" ]]; then
+      case "${src##*/}" in
+      .bashrc | .zshrc) continue ;;
+      esac
+    fi
+    link_file "$src" "$HOME/${src##*/}"
+  done
+  if [[ -d "$DOTPATH/home/.config" ]]; then
+    # Only install Git-tracked configuration files, never generated caches.
+    while IFS= read -r -d '' relative; do
+      src="$DOTPATH/$relative"
+      [[ -f "$src" || -L "$src" ]] || continue
+      relative="${relative#home/.config/}"
+      # VS Code User settings are placed by install-extra on each OS.
+      [[ "$relative" == vscode/* && -f "$DOTPATH/install-extra" ]] && continue
+      link_file "$src" "$HOME/.config/$relative"
+    done < <(git -C "$DOTPATH" ls-files -z --cached -- home/.config)
   fi
-  link_file "$src" "$HOME/${src##*/}"
-done
-if [[ -d "$DOTPATH/home/.config" ]]; then
-  # Only install Git-tracked configuration files, never generated caches.
-  while IFS= read -r -d '' relative; do
-    src="$DOTPATH/$relative"
-    [[ -f "$src" || -L "$src" ]] || continue
-    relative="${relative#home/.config/}"
-    # VS Code User settings are placed by install-extra on each OS.
-    [[ "$relative" == vscode/* && -f "$DOTPATH/install-extra" ]] && continue
-    link_file "$src" "$HOME/.config/$relative"
-  done < <(git -C "$DOTPATH" ls-files -z --cached -- home/.config)
+  if [[ -f "$DOTPATH/install-extra" ]]; then
+    source "$DOTPATH/install-extra"
+  fi
 fi
-if [[ -f "$DOTPATH/install-extra" ]]; then
-  source "$DOTPATH/install-extra"
+
+# Always enter the child: it must pull and decide against its own repository state.
+if [[ -f "$DOTPATH/private.d/install" ]]; then
+  echo "Install private configuration"
+  child_args=()
+  [[ $DRY_RUN == false ]] || child_args+=(--dry-run)
+  [[ $NO_PULL == false ]] || child_args+=(--no-pull)
+  [[ $NO_NIX == false ]] || child_args+=(--no-nix)
+  [[ $FORCE == false ]] || child_args+=(--force)
+  # Bash 3.2 treats an empty array as unset under nounset.
+  "$DOTPATH/private.d/install" ${child_args[@]+"${child_args[@]}"}
 fi
+
+if [[ $INSTALL_FAILED == true ]]; then
+  echo "Installation incomplete; success state not recorded." >&2
+  exit 1
+fi
+if [[ $DRY_RUN == false && $install_skip == false && -z "$install_dirty" &&
+      -z $(git -C "$DOTPATH" status --porcelain --untracked-files=all) &&
+      $(install_key | git hash-object --stdin) == "$install_state" ]]; then
+  mkdir -p "$state_dir"
+  state_tmp=$(mktemp "$state_file.XXXXXXXX")
+  printf '%s\n' "$install_state" > "$state_tmp"
+  mv -f -- "$state_tmp" "$state_file"
+fi
+[[ $install_skip == false ]] || exit 0
+
 echo "Installation complete."

@@ -19,6 +19,22 @@ Use `./install --no-pull` to skip pulling on `main`. This also works with `--sys
 `--dry-run` always skips pulling. Other installation steps may still download
 dependencies.
 
+After pulling, a clean checkout skips user installation when its last successful
+state is unchanged. Each repository (including `private.d`) has independent
+state under `${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/install`; the child
+still pulls and checks its state when the parent skips. Dirty checkouts always
+rerun. Failures and link conflicts return a nonzero status and are not cached;
+dry runs never change the state. `--no-nix` has a separate success signature,
+so it cannot satisfy a full installation. `--system` remains uncached.
+
+Use `./install --force` to rerun an unchanged checkout, for example to repair
+deleted links or changed external tools. `--force`, `--no-nix`, `--no-pull`, and
+`--dry-run` also apply to the child. The signature includes the canonical
+checkout path, commit, shared installer content, installation mode, relevant
+environment paths, Nix/editor availability, and ignored `nix/local.env` content.
+Other ignored files, installed tool versions, remote dependencies, and changes
+to installed files are not tracked; use `--force` after such changes.
+
 ## Optional Intel Turbo Boost setting (Linux)
 
 `etc/tempfiles.d/no-turbo.conf` configures systemd-tmpfiles to set
@@ -179,7 +195,8 @@ Reference: [Nix installation guide](https://nix.dev/install-nix).
 - With Nix installed, it runs `nix/apply`, so `nix/home.nix` provides the
   packages and the Vim/Neovim plugins. `./install --dry-run` only builds the
   configuration (`nix/apply --dry-run`). A failed apply is reported as a
-  warning and the rest of the installation continues.
+  warning; the remaining steps run, but installation exits unsuccessfully and
+  does not record success. The same applies to plugin installation failures.
 - Without Nix, it runs `install-nvim-plugins` and `install-vim-plugins`, which
   clone only the plugins that are missing. Packages are not installed.
 - `./install --no-nix` skips both, e.g. on a machine with Nix where Home

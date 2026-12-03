@@ -72,29 +72,26 @@ if [[ "$NO_NIX" == true ]]; then
 elif command -v nix >/dev/null 2>&1; then
     echo "Apply Nix Home Manager configuration"
     if [[ "$DRY_RUN" == true ]]; then
-        "$DOTPATH/nix/apply" --dry-run ||
+        if ! "$DOTPATH/nix/apply" --dry-run; then
             echo "WARNING: nix/apply --dry-run failed" >&2
+            INSTALL_FAILED=true
+        fi
     else
-        "$DOTPATH/nix/apply" ||
+        if ! "$DOTPATH/nix/apply"; then
             echo "WARNING: nix/apply failed; fix it and rerun ./install or nix/apply" >&2
+            INSTALL_FAILED=true
+        fi
     fi
 else
     for editor in nvim vim; do
         command -v "$editor" >/dev/null 2>&1 || continue
         echo "Install $editor plugins"
         [[ "$DRY_RUN" == true ]] && continue
-        bash "$DOTPATH/install-$editor-plugins" ||
+        if ! bash "$DOTPATH/install-$editor-plugins"; then
             echo "WARNING: $editor plugin installation failed; rerun ./install-$editor-plugins" >&2
+            INSTALL_FAILED=true
+        fi
     done
-fi
-
-if [[ -f "$DOTPATH/private.d/install" ]]; then
-    echo "Install private configuration"
-    if [[ "$DRY_RUN" == true ]]; then
-        "$DOTPATH/private.d/install" --dry-run
-    else
-        "$DOTPATH/private.d/install"
-    fi
 fi
 
 # Keep third-party iTerm2 color schemes outside the dotfiles repository.
