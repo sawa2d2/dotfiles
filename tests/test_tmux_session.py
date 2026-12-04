@@ -354,6 +354,7 @@ class PreviewInterfaceTests(unittest.TestCase):
         self.env.pop("TMUX", None)
         self.env.pop("TMUX_PANE", None)
         self.env.pop("TLOAD_EXTRA_COMMANDS", None)
+        self.env.pop("TLOAD_EXTRA_ARGV", None)
         bindir = self.home / "bin"
         bindir.mkdir()
         (bindir / "python3").symlink_to(sys.executable)
@@ -597,6 +598,126 @@ class PreviewInterfaceTests(unittest.TestCase):
                 self.assertLess(time.monotonic(), deadline, name)
                 time.sleep(0.05)
             self.assertEqual(marker.read_text(), "0\n")
+
+    def test_extra_argv_exact_matching_and_fallbacks(self):
+        entries = [["tool", "serve", "--port", "3000"], ["tool", "watch"],
+                   ["nvim", "project"], ["node", "/tmp/bob", "explicit"]]
+        self.env["TLOAD_EXTRA_COMMANDS"] = "fallback"
+        panes = [
+            ("tool", entries[0]), ("tool", entries[1]), ("nvim", entries[2]),
+            ("node", entries[3]),
+            ("tool", ["/tmp/tool", "watch"]),
+            ("tool", ["tool", "serve", "3000", "--port"]),
+            ("tool", ["tool", "watch", "extra"]), ("tool", ["tool"]),
+            ("tool", None), ("nvim", ["nvim", "other"]),
+            ("node", ["node", "/tmp/bob", "other"]),
+            ("fallback", ["fallback", "other"]),
+        ]
+        self.snapshot("alpha", "now", [self.window(1, "commands", [
+            {"index": i, "cwd": str(self.home), "command": command, "argv": argv}
+            for i, (command, argv) in enumerate(panes)
+        ])])
+        for extra in (json.dumps(entries), None, "", "[]"):
+            with self.subTest(extra=extra):
+                if extra is None:
+                    self.env.pop("TLOAD_EXTRA_ARGV", None)
+                else:
+                    self.env["TLOAD_EXTRA_ARGV"] = extra
+                output = self.run_declined(["alpha"], "n\n")
+                relaunches = [line.strip() for line in output.splitlines()
+                              if line.strip().startswith("Relaunch:")]
+                expected = (["'tool' serve --port 3000", "'tool' watch", "'nvim' project",
+                             "'node' /tmp/bob explicit"] if extra == json.dumps(entries)
+                            else ["shell only", "shell only", "nvim", "bob"])
+                expected += ["shell only"] * 5 + ["nvim", "bob", "'fallback'"]
+                self.assertEqual(relaunches, [f"Relaunch: {value}" for value in expected])
+
+    def test_invalid_extra_argv_fails_before_restore_or_apply_changes_sessions(self):
+        self.snapshot("alpha", "now", [self.window(1, "shell", [
+            {"index": 0, "cwd": str(self.home), "command": "sh"}
+        ])])
+        before = self.tm("list-panes", "-a", "-F", "#{session_id}:#{pane_id}:#{pane_pid}")
+        for raw in ("[", "null", "{}", '"tool"', '["tool"]', '[[]]',
+                    '[[""]]', '[["tool", 1]]', '[["tool", null]]',
+                    '[["tool", "\\u0000"]]'):
+            for action in ("restore", "apply"):
+                with self.subTest(raw=raw, action=action):
+                    result = subprocess.run(
+                        [sys.executable, str(SCRIPT), action, "-y", "alpha"],
+                        env={**self.env, "TLOAD_EXTRA_ARGV": raw},
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("tmux-session: Invalid TLOAD_EXTRA_ARGV:", result.stderr)
+                    self.assertNotIn("Restoring", result.stdout)
+                    self.assertEqual(before, self.tm(
+                        "list-panes", "-a", "-F", "#{session_id}:#{pane_id}:#{pane_pid}"
+                    ))
+
+    def test_extra_argv_reaches_worker_and_lazy_activation_as_literal_arguments(self):
+        arguments = ["", "two words", "'quoted'", '"double"', "$(touch injected)",
+                     "; touch injected", "*", "$HOME", "a\\b", "line\nbreak"]
+        entries = [["tool", "serve", "--port", "3000"], ["tool", "watch"],
+                   ["nvim", *arguments], ["if", *arguments]]
+        self.env["TLOAD_EXTRA_ARGV"] = json.dumps(entries)
+        recorder = self.home / "record.py"
+        recorder.write_text(
+            "import json, pathlib, sys\n"
+            "pathlib.Path(sys.argv[1]).write_text(json.dumps(sys.argv[2:]))\n"
+        )
+        for name in {argv[0] for argv in entries}:
+            executable = self.home / "bin" / name
+            executable.write_text(
+                f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(recorder))} '
+                f'{shlex.quote(str(self.home))}/"$1".args "$0" "$@"\n'
+            )
+            executable.chmod(0o700)
+        windows = []
+        for i, argv in enumerate(entries, 1):
+            window = self.window(i, argv[0], [
+                {"index": 0, "cwd": str(self.home), "command": argv[0], "argv": argv}
+            ])
+            window.update(width=80, height=24, layout=self.tm(
+                "display-message", "-p", "-t", "alpha:", "#{window_layout}"
+            ).strip())
+            windows.append(window)
+        self.snapshot("extras", "now", windows)
+        result = subprocess.run(
+            [str(SCRIPT.with_name("tload")), "-y", "extras"],
+            env=self.env, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        deadline = time.monotonic() + 10
+        while True:
+            events = [json.loads(line) for line in (self.saved / "trace.log").read_text().splitlines()]
+            if any(e["event"] in {"apply_complete", "process_failed"} for e in events):
+                break
+            self.assertLess(time.monotonic(), deadline, events)
+            time.sleep(0.05)
+        self.assertFalse(any(e["event"] == "process_failed" for e in events), events)
+        staged = [e["relaunch"] for e in events if e["event"] == "restore_pane_staged"]
+        for i, argv in enumerate(entries, 1):
+            self.assertEqual(shlex.split(staged[i - 1]), argv)
+            self.assertIn(f"Relaunch: {staged[i - 1]}", result.stdout)
+            if i > 1:
+                self.assertEqual(self.tm(
+                    "show-options", "-p", "-v", "-t", f"extras:{i}.0", "@tload_command"
+                ).rstrip("\n"), staged[i - 1])
+                window_id = self.tm("display-message", "-p", "-t", f"extras:{i}", "#{window_id}").strip()
+                subprocess.run(
+                    [sys.executable, str(SCRIPT), "activate", window_id],
+                    env={k: v for k, v in self.env.items() if k != "TLOAD_EXTRA_ARGV"},
+                    capture_output=True, text=True, timeout=10, check=True,
+                )
+            marker = self.home / (argv[1] + ".args")
+            deadline = time.monotonic() + 5
+            while not marker.exists():
+                self.assertLess(time.monotonic(), deadline, argv)
+                time.sleep(0.05)
+            self.assertEqual(json.loads(marker.read_text()),
+                             [str(self.home / "bin" / argv[0]), *argv[1:]])
+            marker.unlink()
+        self.assertFalse((self.home / "injected").exists())
 
     def test_chosen_history_preview_uses_selected_snapshot(self):
         latest = [

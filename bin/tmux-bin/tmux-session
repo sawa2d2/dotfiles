@@ -81,13 +81,41 @@ RESTORABLE_COMMANDS = frozenset(
 )
 
 
+def extra_argv():
+    raw = os.getenv("TLOAD_EXTRA_ARGV", "")
+    if not raw:
+        return []
+    try:
+        entries = json.loads(raw)
+    except ValueError as error:
+        raise ValueError(
+            "Invalid TLOAD_EXTRA_ARGV: expected a JSON array of argv arrays"
+        ) from error
+    if not isinstance(entries, list) or any(
+        not isinstance(argv, list)
+        or not argv
+        or any(not isinstance(arg, str) or "\0" in arg for arg in argv)
+        or not argv[0]
+        for argv in entries
+    ):
+        raise ValueError(
+            "Invalid TLOAD_EXTRA_ARGV: expected nonempty argv arrays of strings "
+            "with a nonempty executable and no NUL"
+        )
+    return entries
+
+
 def restorable_command(pane):
     """Return an explicitly allowed command line, never arbitrary saved argv."""
+    argv = pane.get("argv")
+    if argv in extra_argv():
+        # Always quote the executable, including shell keywords and assignments.
+        executable = "'" + argv[0].replace("'", "'\"'\"'") + "'"
+        return " ".join([executable, *map(shlex.quote, argv[1:])])
     command = pane.get("command")
     if command in RESTORABLE_COMMANDS:
         return command
 
-    argv = pane.get("argv")
     if (
         command == "node"
         and isinstance(argv, list)
@@ -909,6 +937,8 @@ def main():
             raise ValueError("activate requires a window ID")
         activate(args.session[0])
         return
+    if args.action in {"restore", "apply"}:
+        extra_argv()
     name = args.session[0] if args.session else current()
     names = args.session or [name]
     trace("targets", requested=names)

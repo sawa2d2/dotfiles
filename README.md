@@ -262,6 +262,23 @@ commands restart by name only, with no saved arguments. Existing Bob resume
 handling is preserved. Preview and detached restore staging use the caller's
 environment; lazy activation uses the command already staged for that pane.
 
+To relaunch specific saved argument lists, set a JSON array of argv arrays:
+
+```bash
+export TLOAD_EXTRA_ARGV='[["tool","serve","--port","3000"],["tool","watch"]]'
+```
+
+Each entry must be a nonempty array of strings with a nonempty executable
+(`argv[0]`); NUL characters are not supported. Matching compares the entire saved
+argv literally, including `argv[0]`: `tool` and `/usr/bin/tool` differ, and argument
+order and count must match. An exact match relaunches the full argv with shell
+escaping, including literal metacharacters and executable shell keywords. Exact
+matches take precedence over name-only defaults, including built-in commands.
+On mismatch, the built-in list, Bob handling, and `TLOAD_EXTRA_COMMANDS` behavior
+remain unchanged. Unset, empty, or `[]` adds no entries. Invalid JSON or entry
+shapes fail before restoration changes sessions. Preview and the detached worker
+inherit this setting; lazy activation uses the already staged command.
+
 ## tmux snapshot diagnostics
 
 `tsave [session ...]` and `tload [-y] [session ...]` append timestamped JSON Lines
