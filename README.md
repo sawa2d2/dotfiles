@@ -152,15 +152,16 @@ Restart Neovim after installation.
 
 Select a Markdown task in Visual mode and press `Space a d`. The installed
 agent-config runtime handles selection extraction, structured Markdown
-configuration, the preview with `y`/`n` approval, branch input, and delegate
-launching. Dotfiles only provides the mapping and loads the runtime on demand
+configuration, and the preview with `y`/`n` approval, then sends the reviewed
+selection to a persistent CodeCompanion.nvim side chat inside Neovim.
+Dotfiles only provides the mapping and loads the runtime on demand
 from `~/.local/share/agent-config/nvim/lua/agent_config_delegate.lua`.
 
 A nonempty `AGENT_CONFIG_DELEGATE_RUNTIME` overrides that runtime directory.
 `agent-task edit` (also used by `bin/plan edit`) supplies the absolute
 `agent-config/deploy/nvim` path to its editor process, allowing development
 worktree testing without a global installation. An unset or empty value uses
-the default path above. Selection, pairing, and sending remain in agent-config.
+the default path above. Selection, chat setup, and sending remain in agent-config.
 
 Install agent-config with its Neovim runtime to use this mapping. A missing
 installation (including a dangling symlink) does not affect startup. Invoking

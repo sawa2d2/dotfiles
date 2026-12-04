@@ -81,16 +81,17 @@ def main():
   done matches the full task text exactly and moves the first duplicate.
 
 Cockpit setup (run these yourself; plan edit does not perform setup):
-  Put agent-config's agent-task on PATH and have Neovim available in tmux.
+  Put agent-config's agent-task on PATH and have Neovim with CodeCompanion.nvim
+  available. tmux is not required just to edit the plan.
   Optionally export AGENT_CONFIG_DELEGATE_WORKSPACE=/path/to/workspace.
   To use an existing cloud note, create a symlink in your chosen workspace:
     workspace="${AGENT_CONFIG_DELEGATE_WORKSPACE:-$HOME/cockpit-workspace}"
     mkdir -p "$workspace"
     ln -s /path/to/existing/cloud/plan.md "$workspace/plan.md"
   Use an unused destination for ln -s; keep the existing note in place.
-  plan edit invokes agent-task edit, which opens Neovim in the current pane
-  and a paired orchestration agent in a new right-hand pane. agent-config
-  owns pane creation, pairing, and selection delivery; EDITOR is not used.
+  plan edit invokes agent-task edit, which opens Neovim with an internal
+  CodeCompanion.nvim side chat. agent-config owns chat setup and selection
+  delivery; EDITOR is not used.
 """,
     )
     commands = parser.add_subparsers(dest="command")
