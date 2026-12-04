@@ -4,6 +4,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 export ROOT TMP HOME="$TMP/home with spaces"
+unset AGENT_CONFIG_DELEGATE_RUNTIME
 export XDG_CONFIG_HOME="$HOME/.config" XDG_STATE_HOME="$TMP/state" XDG_CACHE_HOME="$TMP/cache" XDG_DATA_HOME="$TMP/data"
 mkdir -p "$HOME" "$TMP/runtime/plugin"
 ln -s "$ROOT/home/.config/nvim/plugin/task-delegate.lua" "$TMP/runtime/plugin/task-delegate.lua"
@@ -19,9 +20,16 @@ end
 LUA
 cat > "$TMP/check.lua" <<'LUA'
 local function check()
-  local runtime = vim.env.HOME .. "/.local/share/agent-config/nvim"
+  local runtime = vim.env.AGENT_CONFIG_DELEGATE_RUNTIME
+  if not runtime or runtime == "" then
+    runtime = vim.env.HOME .. "/.local/share/agent-config/nvim"
+  end
   local module = runtime .. "/lua/agent_config_delegate.lua"
   local case = vim.env.DELEGATE_CASE
+  local present = case == "present" or case == "override"
+  if case == "override" then
+    assert(vim.fn.isdirectory(vim.env.HOME .. "/.local/share/agent-config/nvim") == 0, "global runtime exists")
+  end
   assert(vim.v.errmsg == "", "startup error: " .. vim.v.errmsg)
   assert(#vim.g.delegate_notices == 0, "startup notifications: " .. vim.inspect(vim.g.delegate_notices))
   assert(package.loaded.agent_config_delegate == nil, "module loaded during startup")
@@ -75,7 +83,7 @@ local function check()
     vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "xt", false)
     assert(before and after, "mapping did not return")
     assert(vim.deep_equal(before, after), "mapping changed Visual context or registers: " .. vim.inspect({ before, after }))
-    if case == "present" then
+    if present then
       assert(vim.deep_equal(before, called), "module did not receive the exact active selection context")
       assert(#vim.g.delegate_notices == 0)
     else
@@ -88,7 +96,7 @@ local function check()
     end
   end
   assert(writes == 0 and launches == 0, "clipboard write or process launch")
-  if case == "present" then
+  if present then
     -- Invoke the actual mapping again with broken installed modules. Neovim
     -- reports mapping callback failures through v:errmsg, not installation notices.
     for _, broken in ipairs({
@@ -136,4 +144,17 @@ cat > "$HOME/.local/share/agent-config/nvim/lua/agent_config_delegate.lua" <<'LU
 return { visual = function() _G.delegate_called() end }
 LUA
 run_case present
-echo 'PASS: optional task runtime startup, Visual mapping context, registers, clipboard, missing installs and module errors'
+# An empty override retains the installed runtime fallback.
+cat > "$HOME/.local/share/agent-config/nvim/lua/agent_config_delegate.lua" <<'LUA'
+return { visual = function() _G.delegate_called() end }
+LUA
+AGENT_CONFIG_DELEGATE_RUNTIME='' run_case present
+# The editor can use a development runtime without a global installation.
+HOME="$TMP/override home"
+mkdir -p "$HOME" "$TMP/development runtime/lua"
+cat > "$TMP/development runtime/lua/agent_config_delegate.lua" <<'LUA'
+return { visual = function() _G.delegate_called() end }
+LUA
+export AGENT_CONFIG_DELEGATE_RUNTIME="$TMP/development runtime"
+run_case override
+echo 'PASS: optional task runtime startup, runtime override, Visual mapping context, registers, clipboard, missing installs and module errors'

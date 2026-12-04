@@ -156,6 +156,12 @@ configuration, the preview with `y`/`n` approval, branch input, and delegate
 launching. Dotfiles only provides the mapping and loads the runtime on demand
 from `~/.local/share/agent-config/nvim/lua/agent_config_delegate.lua`.
 
+A nonempty `AGENT_CONFIG_DELEGATE_RUNTIME` overrides that runtime directory.
+`agent-task edit` (also used by `private.d`'s `plan edit`) supplies the absolute
+`agent-config/deploy/nvim` path to its editor process, allowing development
+worktree testing without a global installation. An unset or empty value uses
+the default path above. Selection, pairing, and sending remain in agent-config.
+
 Install agent-config with its Neovim runtime to use this mapping. A missing
 installation (including a dangling symlink) does not affect startup. Invoking
 the mapping in that case shows installation guidance, leaves the buffer,
