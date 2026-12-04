@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -99,6 +100,12 @@ def restorable_command(pane):
         if argv[2:] == ["chat", "--resume", "latest", "--auto-approve"]:
             return "bob chat --resume latest --auto-approve"
         return "bob"
+    if (
+        command in os.getenv("TLOAD_EXTRA_COMMANDS", "").split()
+        and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*", command)
+    ):
+        # Quote even shell keywords; extras are names, never saved arguments.
+        return f"'{command}'"
     return None
 
 

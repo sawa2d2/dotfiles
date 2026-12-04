@@ -245,6 +245,23 @@ resolution. After testing, squash-merge each branch with `gfinish` and run
 `gbatch --clean` (`--force` to discard changes) to remove batch worktrees and
 branches. Batch branches are never pushed or merged into `main`.
 
+## tmux restore commands
+
+`tload` relaunches `vi`, `vim`, `nvim`, `bob`, `claude`, and `codex` by default.
+Add personal commands in the environment used to invoke `tload`:
+
+```bash
+export TLOAD_EXTRA_COMMANDS="htop lazygit"
+```
+
+The whitespace-separated names extend the built-in list; an unset or empty value
+keeps the defaults. Names must start with an ASCII letter, digit, or underscore
+and contain only ASCII letters, digits, underscores, dots, pluses, or hyphens.
+Invalid entries are ignored; paths and command lines are not supported. Extra
+commands restart by name only, with no saved arguments. Existing Bob resume
+handling is preserved. Preview and detached restore staging use the caller's
+environment; lazy activation uses the command already staged for that pane.
+
 ## tmux snapshot diagnostics
 
 `tsave [session ...]` and `tload [-y] [session ...]` append timestamped JSON Lines
