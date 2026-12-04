@@ -148,6 +148,21 @@ Install the plugin with `./install-nvim-plugins` without Nix, or apply the
 updated Home Manager configuration through the usual Nix installation workflow.
 Restart Neovim after installation.
 
+## Neovim Markdown task delegation (optional)
+
+Select a Markdown task in Visual mode and press `Space a d`. The installed
+agent-config runtime handles selection extraction, structured Markdown
+configuration, the preview with `y`/`n` approval, branch input, and delegate
+launching. Dotfiles only provides the mapping and loads the runtime on demand
+from `~/.local/share/agent-config/nvim/lua/agent_config_delegate.lua`.
+
+Install agent-config with its Neovim runtime to use this mapping. A missing
+installation (including a dangling symlink) does not affect startup. Invoking
+the mapping in that case shows installation guidance, leaves the buffer,
+active selection, registers, and clipboard unchanged, and launches nothing.
+Errors in an installed module are surfaced instead of treated as a missing
+installation.
+
 ## Neovim Japanese input (optional)
 
 Neovim switches the IME to an ASCII/off state when leaving Insert mode and
