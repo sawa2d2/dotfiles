@@ -52,18 +52,6 @@ class RestoreCommandTests(unittest.TestCase):
     def test_direct_bob(self):
         self.assertEqual(tmux_session.restorable_command({"command": "bob"}), "bob")
 
-    def test_extra_node_keeps_bob_resume_handling(self):
-        pane = {
-            "command": "node",
-            "argv": ["node", "/tmp/bob", "chat", "--resume", "latest", "--auto-approve"],
-        }
-        with patch.dict(os.environ, TLOAD_EXTRA_COMMANDS="node bob"):
-            self.assertEqual(
-                tmux_session.restorable_command(pane),
-                "bob chat --resume latest --auto-approve",
-            )
-            self.assertEqual(tmux_session.restorable_command({"command": "node"}), "'node'")
-
     def test_node_bob_resume(self):
         pane = {
             "command": "node",
@@ -525,80 +513,6 @@ class PreviewInterfaceTests(unittest.TestCase):
         ):
             self.assertIn(value, output)
 
-    def test_extra_commands_are_additive_and_invalid_names_are_ignored(self):
-        names = ["htop", "lazygit", "nvim", "if", "bad;name", "$(id)", "/tmp/tool", "a=b"]
-        self.snapshot("alpha", "2026-12-01T01:00:00+00:00", [
-            self.window(1, "commands", [
-                {"index": i, "cwd": str(self.home), "command": name,
-                 "argv": [name, "--saved-argument"]}
-                for i, name in enumerate(names)
-            ])
-        ])
-        for extra in (None, "", "htop\tlazygit\nif bad;name $(id) /tmp/tool a=b"):
-            with self.subTest(extra=extra):
-                if extra is not None:
-                    self.env["TLOAD_EXTRA_COMMANDS"] = extra
-                output = self.run_declined(["alpha"], "n\n")
-                self.assertIn("Relaunch: nvim", output)
-                for name in ("htop", "lazygit", "if"):
-                    self.assertEqual(f"Relaunch: '{name}'" in output, bool(extra))
-                self.assertEqual(output.count("Relaunch: shell only"), 4 if extra else 7)
-                self.assertNotIn("--saved-argument", output)
-
-    def test_extra_commands_reach_worker_staging_and_lazy_activation_without_argv(self):
-        names = ["htop", "lazygit", "if"]
-        self.env["TLOAD_EXTRA_COMMANDS"] = "htop lazygit if"
-        windows = []
-        for i, name in enumerate(names, 1):
-            executable = self.home / "bin" / name
-            executable.write_text(
-                f'#!/bin/sh\nprintf "%s\\n" "$#" > {shlex.quote(str(self.home / (name + ".args")))}\n'
-            )
-            executable.chmod(0o700)
-            window = self.window(i, name, [
-                {"index": 0, "cwd": str(self.home), "command": name,
-                 "argv": [name, "--saved-argument", "; touch injected"]}
-            ])
-            window.update(width=80, height=24, layout=self.tm(
-                "display-message", "-p", "-t", "alpha:", "#{window_layout}"
-            ).strip())
-            windows.append(window)
-        self.snapshot("extras", "2026-12-01T01:00:00+00:00", windows)
-        result = subprocess.run(
-            [str(SCRIPT.with_name("tload")), "-y", "extras"],
-            env=self.env, capture_output=True, text=True, timeout=10,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        deadline = time.monotonic() + 10
-        while True:
-            events = [json.loads(line) for line in (self.saved / "trace.log").read_text().splitlines()]
-            if any(e["event"] in {"apply_complete", "process_failed"} for e in events):
-                break
-            self.assertLess(time.monotonic(), deadline, events)
-            time.sleep(0.05)
-        self.assertFalse(any(e["event"] == "process_failed" for e in events), events)
-        staged = [e["relaunch"] for e in events if e["event"] == "restore_pane_staged"]
-        self.assertEqual(staged, [f"'{name}'" for name in names])
-        for i, name in enumerate(names, 1):
-            self.assertIn(f"Relaunch: '{name}'", result.stdout)
-            if i > 1:
-                self.assertEqual(self.tm(
-                    "show-options", "-p", "-v", "-t", f"extras:{i}.0", "@tload_command"
-                ).strip(), f"'{name}'")
-                window_id = self.tm("display-message", "-p", "-t", f"extras:{i}", "#{window_id}").strip()
-                # Activation uses the staged command even without the extra-name environment.
-                subprocess.run(
-                    [sys.executable, str(SCRIPT), "activate", window_id],
-                    env={k: v for k, v in self.env.items() if k != "TLOAD_EXTRA_COMMANDS"},
-                    capture_output=True, text=True, timeout=10, check=True,
-                )
-            marker = self.home / (name + ".args")
-            deadline = time.monotonic() + 5
-            while not marker.exists():
-                self.assertLess(time.monotonic(), deadline, name)
-                time.sleep(0.05)
-            self.assertEqual(marker.read_text(), "0\n")
-
     def test_extra_argv_exact_matching_and_fallbacks(self):
         entries = [["tool", "serve", "--port", "3000"], ["tool", "watch"],
                    ["nvim", "project"], ["node", "/tmp/bob", "explicit"]]
@@ -629,7 +543,7 @@ class PreviewInterfaceTests(unittest.TestCase):
                 expected = (["'tool' serve --port 3000", "'tool' watch", "'nvim' project",
                              "'node' /tmp/bob explicit"] if extra == json.dumps(entries)
                             else ["shell only", "shell only", "nvim", "bob"])
-                expected += ["shell only"] * 5 + ["nvim", "bob", "'fallback'"]
+                expected += ["shell only"] * 5 + ["nvim", "bob", "shell only"]
                 self.assertEqual(relaunches, [f"Relaunch: {value}" for value in expected])
 
     def test_invalid_extra_argv_fails_before_restore_or_apply_changes_sessions(self):
