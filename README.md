@@ -157,6 +157,11 @@ selection to a persistent CodeCompanion.nvim side chat inside Neovim.
 Dotfiles only provides the mapping and loads the runtime on demand
 from `~/.local/share/agent-config/nvim/lua/agent_config_delegate.lua`.
 
+`bin/plan` forwards all arguments to agent-config's managed
+`~/.local/bin/plan`. After the plan CLI is merged into agent-config's persistent
+checkout, run `./install` there before using this launcher. Dotfiles does not
+install that managed command.
+
 A nonempty `AGENT_CONFIG_DELEGATE_RUNTIME` overrides that runtime directory.
 `agent-task edit` (also used by `bin/plan edit`) supplies the absolute
 `agent-config/deploy/nvim` path to its editor process, allowing development
