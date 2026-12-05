@@ -91,6 +91,69 @@ added, nor is that of a worktree whose root or `bin/` is owned by another user. 
 DOTFILES_WORKTREE_BIN_REPOS='github.com/sawa2d2/other-repo'
 ```
 
+## draw.io to Mermaid
+
+`bin/drawio-to-mermaid` uses Python 3's standard library to convert draw.io XML
+into Markdown locally, without OCR, AI, network access, or API usage:
+
+```bash
+drawio-to-mermaid INPUT.drawio > /tmp/flow.md
+```
+
+The input is read only. Output contains only fenced Mermaid code blocks, one
+per page. Page names, inferred connections, unresolved items, and design notes
+are stored inside each block as `%%` line comments, which do not affect the
+rendered diagram. Errors go to stderr with a nonzero exit status; no partial
+Markdown is written on conversion errors.
+No installation is needed when this checkout's `bin/` is on PATH.
+
+Supports ordinary uncompressed and compressed `.drawio` pages and standalone
+`mxGraphModel` XML. Preserves text (including HTML line breaks), edge labels,
+explicit endpoints, arrow direction, dashed connections, duplicate edges,
+parent/child containment, and custom attributes on draw.io object wrappers.
+Text notes remain nodes or design notes. Appearance and embedded images are
+not reproduced.
+
+Within each parent, node definitions follow source top-left coordinates: top to
+bottom, then left to right at the same height. Ties retain XML order; nodes
+without usable geometry come last. This gives a simple source-position hint
+without adding layout-only edges or groups. Mermaid still chooses the rendered
+positions; definition order does not guarantee the original layout.
+
+For missing endpoints with coordinates, inference uses distance to axis-aligned
+shape bounding-box boundaries, with a maximum of **20 drawing units**. This is
+conservative for ordinary grid-based diagrams and covers a one-grid gap of 10.
+Candidates within 2 units of the nearest distance compete. If available, the
+local segment toward the endpoint resolves competition only when one candidate
+center has cosine alignment above 0.5 and exceeds the runner-up by more than
+0.15. Explicit waypoints supply local direction; straight lines can also use
+the opposite endpoint. Orthogonal routes without waypoints have no assumed
+local direction. Confident inferred edges appear in Mermaid and are disclosed
+with original cell IDs; ambiguous or unmatched edges are omitted and reported,
+including their labels. Explicit endpoints always take precedence.
+
+This reads stored structure, not visual meaning: inferred boundaries are
+rectangles even for actors or ellipses. Containers are excluded as inferred
+candidates, but explicit connections to them remain. Relative or rotated shape
+geometry is reported and excluded from inference; nested absolute geometry is
+translated by its parents. Draw.io automatic routing, swimlane header offsets,
+ports, custom stencils, rich formatting, and semantic interpretation of images
+are not reconstructed. Review inference and unresolved notes before using the
+text as a system specification.
+
+Run the focused CLI tests with `python3 tests/test_drawio_to_mermaid.py -q`.
+
+The repository-managed sample is `tests/fixtures/drawio-to-mermaid/flow.drawio`.
+For manual review, run:
+
+```bash
+bin/drawio-to-mermaid tests/fixtures/drawio-to-mermaid/flow.drawio > /tmp/flow.md
+```
+
+Expect six emitted edges, including a Zzzz-to-W_w edge, inferred A-to-XXX
+and B-to-W_w edges (distances 20 and 10), and one unresolved edge leaving W_w.
+Edge labels `first`, `second`, `Loop`, and `Abcde` are preserved.
+
 ## Prompt timestamps
 
 Bash and Zsh prompts hide timestamps by default. Run `ptime` to toggle a

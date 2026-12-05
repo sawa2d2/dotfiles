@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""Convert draw.io XML to Markdown without rendering or external services."""
+
+import argparse
+import base64
+import binascii
+import math
+import sys
+import xml.etree.ElementTree as ET
+import zlib
+from html.parser import HTMLParser
+from pathlib import Path
+from urllib.parse import unquote
+
+PROXIMITY = 20.0
+
+
+class LabelParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {"br", "div", "p", "li", "tr"}:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in {"div", "p", "li", "tr"}:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+
+def label(value, html=False):
+    if html:
+        parser = LabelParser()
+        parser.feed(value)
+        value = "".join(parser.parts)
+    return "\n".join(line.strip() for line in value.splitlines() if line.strip())
+
+
+def escape(value):
+    # Mermaid decimal entities keep user text out of its syntax and Markdown fences.
+    return "".join(
+        "<br/>" if char == "\n" else
+        f"#{ord(char)};" if char in '&#"<>|`\\{}[]' else char
+        for char in value
+    )
+
+
+def comment(value):
+    # Prefix every line; keep note text from closing the Markdown code fence.
+    return "\n".join("  %% " + line.replace("`", "#96;") for line in value.splitlines())
+
+
+def styles(cell):
+    return dict(part.split("=", 1) for part in cell.get("style", "").split(";") if "=" in part)
+
+
+def models(root):
+    if root.tag == "mxGraphModel":
+        return [("Diagram", root)]
+    if root.tag != "mxfile":
+        raise ValueError("expected mxfile or mxGraphModel XML")
+    pages = []
+    for diagram in root.findall("diagram"):
+        model = diagram.find("mxGraphModel")
+        if model is None:
+            data = base64.b64decode("".join((diagram.text or "").split()), validate=True)
+            model = ET.fromstring(unquote(zlib.decompress(data, -15).decode("utf-8")))
+        if model.tag != "mxGraphModel":
+            raise ValueError("diagram does not contain mxGraphModel")
+        pages.append((diagram.get("name", "Diagram"), model))
+    if not pages:
+        raise ValueError("no diagrams found")
+    return pages
+
+
+def convert(name, model):
+    cells, metadata = {}, {}
+    root = model.find("root")
+    if root is None:
+        raise ValueError("mxGraphModel has no root")
+    for element in root:
+        cell = element if element.tag == "mxCell" else element.find("mxCell")
+        if cell is None:
+            continue
+        if element is not cell:
+            cell.set("id", element.get("id", cell.get("id", "")))
+            cell.set("value", element.get("label", cell.get("value", "")))
+            metadata[cell.get("id")] = {
+                key: value for key, value in element.attrib.items() if key not in {"id", "label"}
+            }
+        ident = cell.get("id")
+        if not ident or ident in cells:
+            raise ValueError("missing or duplicate cell ID")
+        cells[ident] = cell
+    texts = {key: label(cell.get("value", ""), styles(cell).get("html") == "1")
+             for key, cell in cells.items()}
+    nodes = {key: cell for key, cell in cells.items() if cell.get("vertex") == "1"
+             and cells.get(cell.get("parent"), ET.Element("none")).get("edge") != "1"}
+    ids = {key: f"n{index}" for index, key in enumerate(nodes, 1)}
+    unresolved, inferred, notes = [], [], []
+    boxes = {}
+
+    def box(key, ancestors=()):
+        if key in boxes:
+            return boxes[key]
+        if key in ancestors:
+            raise ValueError("cyclic containment")
+        cell = nodes[key]
+        geo = cell.find("mxGeometry")
+        if geo is None or geo.get("relative") == "1" or styles(cell).get("rotation", "0") != "0":
+            unresolved.append(f"{key}: geometry unavailable, relative or rotated; excluded from inference")
+            boxes[key] = None
+            return None
+        x, y, w, h = (float(geo.get(k, "0")) for k in ("x", "y", "width", "height"))
+        parent = cell.get("parent")
+        if parent in nodes:
+            outer = box(parent, (*ancestors, key))
+            if outer is None:
+                boxes[key] = None
+                return None
+            x, y = x + outer[0], y + outer[1]
+        boxes[key] = (x, y, w, h)
+        return boxes[key]
+
+    for key in nodes:
+        box(key)
+
+    def center(key):
+        bounds = boxes.get(key)
+        return (bounds[0] + bounds[2] / 2, bounds[1] + bounds[3] / 2) if bounds else None
+
+    def infer(point, neighbor):
+        candidates = []
+        for key, bounds in boxes.items():
+            if bounds is None or any(c.get("parent") == key for c in nodes.values()):
+                continue  # Containers surround shapes; do not infer a connection to their envelope.
+            x, y, w, h = bounds
+            px, py = point
+            nearest = (max(x, min(px, x + w)), max(y, min(py, y + h)))
+            distance = math.dist(point, nearest)
+            if x <= px <= x + w and y <= py <= y + h:
+                distance = min(px - x, x + w - px, py - y, y + h - py)
+            if distance <= PROXIMITY:
+                candidates.append((distance, key))
+        candidates.sort()
+        if not candidates:
+            return None, "no shape boundary within 20 units"
+        close = [item for item in candidates if item[0] <= candidates[0][0] + 2]
+        if len(close) == 1:
+            return close[0][1], f"boundary distance {close[0][0]:g}"
+        if neighbor is not None:
+            direction = (point[0] - neighbor[0], point[1] - neighbor[1])
+            scores = []
+            for distance, key in close:
+                target = center(key)
+                vector = (target[0] - point[0], target[1] - point[1])
+                length = math.hypot(*direction) * math.hypot(*vector)
+                scores.append((sum(a * b for a, b in zip(direction, vector)) / length if length else -1, key))
+            scores.sort(reverse=True)
+            if scores[0][0] > 0.5 and scores[0][0] - scores[1][0] > 0.15:
+                return scores[0][1], "competing boundaries resolved by local line direction"
+        return None, "ambiguous nearby shapes: " + ", ".join(key for _, key in close)
+
+    lines = ["```mermaid", "flowchart LR", comment(f"Page: {name}")]
+    # Source reading order is a layout hint; preserve actual containment and edges.
+    ordered = sorted(nodes, key=lambda key: (
+        (boxes[key][1], boxes[key][0]) if boxes[key] else (math.inf, math.inf)
+    ))
+    children = {key: [child for child in ordered if nodes[child].get("parent") == key] for key in nodes}
+
+    def emit(key, indent="  "):
+        text = escape(texts[key] or key)
+        if children[key]:
+            lines.append(f'{indent}subgraph {ids[key]}["{text}"]')
+            for child in children[key]:
+                emit(child, indent + "  ")
+            lines.append(indent + "end")
+        else:
+            lines.append(f'{indent}{ids[key]}["{text}"]')
+
+    for key in ordered:
+        if nodes[key].get("parent") not in nodes:
+            emit(key)
+    for key, cell in cells.items():
+        for field, value in metadata.get(key, {}).items():
+            notes.append(f"{key} {field}: {value}")
+        if cell.get("edge") != "1":
+            if key not in nodes and texts[key] and cells.get(cell.get("parent"), ET.Element("none")).get("edge") != "1":
+                notes.append(f"{key}: {texts[key]}")
+            continue
+        style = styles(cell)
+        geo = cell.find("mxGeometry")
+        endpoints = [cell.get("source"), cell.get("target")]
+        points = [None, None]
+        waypoints = []
+        offset = (0, 0)
+        parent = cell.get("parent")
+        if parent in nodes and boxes[parent]:
+            offset = boxes[parent][:2]
+        if geo is not None:
+            for index, side in enumerate(("source", "target")):
+                point = geo.find(f"mxPoint[@as='{side}Point']")
+                if point is not None:
+                    points[index] = (float(point.get("x", "0")) + offset[0], float(point.get("y", "0")) + offset[1])
+            waypoints = [(float(p.get("x", "0")) + offset[0], float(p.get("y", "0")) + offset[1])
+                         for p in geo.findall("Array[@as='points']/mxPoint")]
+        for index, side in enumerate(("source", "target")):
+            if endpoints[index] is not None:
+                if endpoints[index] not in nodes:
+                    unresolved.append(f"{key} {side}: unknown explicit endpoint {endpoints[index]}")
+                continue
+            if parent in nodes and boxes[parent] is None:
+                unresolved.append(f"{key} {side}: parent geometry unavailable; cannot infer endpoint")
+                continue
+            point = points[index]
+            if point is None:
+                unresolved.append(f"{key} {side}: no explicit endpoint or endpoint coordinates")
+                continue
+            neighbor = waypoints[0 if index == 0 else -1] if waypoints else None
+            if neighbor is None and style.get("edgeStyle", "none") == "none":
+                neighbor = points[1 - index] or center(endpoints[1 - index])
+            candidate, reason = infer(point, neighbor)
+            endpoints[index] = candidate
+            if candidate:
+                inferred.append(f"{key} {side} -> {texts[candidate] or candidate} ({candidate}): {reason}")
+            else:
+                unresolved.append(f"{key} {side}: {reason}")
+        edge_labels = [texts[key]] + [texts[k] for k, c in cells.items() if c.get("parent") == key and texts[k]]
+        edge_label = "\n".join(t for t in edge_labels if t)
+        edge_text = escape(edge_label)
+        if all(endpoint in nodes for endpoint in endpoints):
+            start = style.get("startArrow", "none") != "none"
+            end = style.get("endArrow", "classic") != "none"
+            if style.get("dashed") == "1":
+                connector = ("<" if start else "") + "-." + ("->" if end else "-")
+            else:
+                connector = ("<" if start else "") + "--" + (">" if end else "" if start else "-")
+            caption = f'|"{edge_text}"|' if edge_text else ""
+            lines.append(f"  {ids[endpoints[0]]} {connector}{caption} {ids[endpoints[1]]}")
+        else:
+            unresolved.append(f"{key}: edge omitted ({endpoints[0] or '?'} -> {endpoints[1] or '?'}) label: " + edge_label)
+    for title, entries in (("Inferred connections", inferred), ("Unresolved items", unresolved), ("Design notes", notes)):
+        lines.extend(["", comment(title)])
+        lines.extend([comment(f"- {entry}") for entry in entries] or [comment("None.")])
+    lines.append("```")
+    return "\n".join(lines)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("input", type=Path, help="draw.io XML file (unchanged)")
+    args = parser.parse_args()
+    try:
+        pages = models(ET.parse(args.input).getroot())
+        output = "\n\n".join(convert(name, model) for name, model in pages)
+    except (OSError, ET.ParseError, ValueError, zlib.error, binascii.Error) as error:
+        print(f"drawio-to-mermaid: {error}", file=sys.stderr)
+        return 1
+    print(output)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
