@@ -14,7 +14,7 @@ import traceback
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from tmux_trace import write_record
@@ -699,7 +699,8 @@ def apply(name, source=None):
         for count, window in enumerate(windows):
             if count == 0:
                 wid = tm("display-message", "-p", "-t", stage, "#{window_id}")
-                if window["index"] != 1:
+                first_index = int(tm("display-message", "-p", "-t", wid, "#{window_index}"))
+                if window["index"] != first_index:
                     tm("move-window", "-s", wid, "-t", f"{stage}:{window['index']}")
             else:
                 cwd = window["panes"][0]["cwd"]
@@ -903,12 +904,22 @@ def main():
         nargs="*",
         help="defaults to current session; save/restore accept multiple",
     )
+    p.add_argument(
+        "--all",
+        action="store_true",
+        help="save/restore: use TMUX_BACKUP_SESSIONS, or all live/saved sessions if unset",
+    )
     p.add_argument("-y", "--yes", action="store_true", help="skip confirmation")
     p.add_argument(
         "-b",
         "--backup",
         action="store_true",
         help="restore: pick one of the session's recent backups",
+    )
+    p.add_argument(
+        "--skip-missing",
+        action="store_true",
+        help="restore: report and skip sessions without a saved snapshot",
     )
     # Internal: the snapshot file restore picked for apply.
     p.add_argument("--from", dest="source", type=Path, help=argparse.SUPPRESS)
@@ -917,12 +928,26 @@ def main():
     args = p.parse_intermixed_args()
     TRACE_ID = args.trace_id or uuid.uuid4().hex
     TRACE_ACTION, TRACE_TARGET = args.action, None
-    trace("invocation_start", requested=args.session, implicit_current=not args.session)
+    trace("invocation_start", requested=args.session, implicit_current=not args.session and not args.all)
+    if args.all:
+        if args.action not in {"save", "restore"} or args.session or args.backup:
+            p.error("--all is only for saving/restoring latest snapshots without session arguments")
+        args.session = os.getenv("TMUX_BACKUP_SESSIONS", "").split()
+        if not args.session:
+            if args.action == "save":
+                args.session = [row[0] for row in records("list-sessions", fields=("session_name",))]
+            else:
+                args.session = [unquote(saved.stem) for saved in sorted(DIR.glob("*.json"))]
+        if not args.session:
+            print("No sessions to save." if args.action == "save" else "No saved sessions to restore.")
+            return
     multiple = len(args.session) > 1
     if args.action in {"info", "activate"} and multiple:
         p.error(f"{args.action} accepts only one session")
     if args.backup and multiple:
         p.error("--backup accepts only one session")
+    if args.skip_missing and (args.action != "restore" or args.backup):
+        p.error("--skip-missing is only for restoring latest snapshots")
     if args.source and (args.action != "apply" or multiple):
         p.error("--from is only for applying one session")
     if args.action == "activate":
@@ -963,10 +988,23 @@ def main():
             print("Cancelled.")
             return
     snapshots = []
+    available = []
     for session in names:
         TRACE_TARGET = session
-        snapshots.append(load(session, source))
+        try:
+            data = load(session, source)
+        except FileNotFoundError:
+            if not args.skip_missing:
+                raise
+            print(f"No saved snapshot for session {session}; skipping.", file=sys.stderr)
+            trace("snapshot_missing", requested=session)
+            continue
+        snapshots.append(data)
+        available.append(session)
     TRACE_TARGET = None
+    names = available
+    if not names:
+        return
     replacements = [exists(session) for session in names]
     for session, data, replacing in zip(names, snapshots, replacements):  # noqa: B905 - Python 3.9; lengths match by construction.
         preview(session, data, source, replacing)

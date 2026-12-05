@@ -269,6 +269,36 @@ branches. Batch branches are never pushed or merged into `main`.
 
 ## tmux restore commands
 
+The shared Bash/Zsh configuration defines `tsave-all` (`tsave --all`) and
+`tload-all` (`tload --all --skip-missing`). With no configuration, saving targets
+all live sessions and restoring targets all saved sessions. To restrict both
+commands, export a whitespace-separated list of session names:
+
+```bash
+export TMUX_BACKUP_SESSIONS="0 1"
+```
+
+`Ctrl-t`, then `Shift-s` also runs `tsave --all` in the background. The binding
+uses the tmux session environment; export the variable before starting tmux,
+or update a running server with `tmux set-environment -g TMUX_BACKUP_SESSIONS "0 1"`.
+
+Unset or empty `TMUX_BACKUP_SESSIONS` uses the default all-session behavior. Explicit
+session arguments to plain `tsave`/`tload` are unaffected by this variable.
+Restoration reports and skips targets without a saved snapshot, continuing with
+the others. Saved sessions are created when absent and restored in a detached
+worker, starting the tmux server if necessary, without attaching the invoking
+terminal or switching clients attached to other sessions. If no snapshots exist,
+`tload-all` reports this without starting a server. The normal restore confirmation
+remains; use `tload-all -y` to skip it. Plain `tload` still fails if any snapshot
+is missing.
+
+When migrating from private Bash configuration, remove its old `tsave-all` and
+`tload-all` alias definitions after loading the shared configuration. Replace
+`TMUX_SESSIONS="0 1"` with `export TMUX_BACKUP_SESSIONS="0 1"` to retain that restriction,
+or remove it to use the default all-session behavior. The shared module loads
+after private startup settings and overrides the old aliases; updating private
+configuration requires a separate local edit.
+
 `tload` relaunches `vi`, `vim`, `nvim`, `bob`, `claude`, and `codex` by default.
 To relaunch specific saved argument lists, set a JSON array of argv arrays:
 

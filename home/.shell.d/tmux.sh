@@ -1,3 +1,7 @@
+# Default to all live/saved sessions; TMUX_BACKUP_SESSIONS optionally restricts targets.
+alias tsave-all='tsave --all'
+alias tload-all='tload --all --skip-missing'
+
 # Start tmux only after shell-specific initialization has completed.
 dotfiles_tmux_auto_start() {
     if [[ -z ${TMUX:-} && -t 0 && -t 1 ]] &&

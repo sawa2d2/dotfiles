@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import pty
 import shlex
 import shutil
 import subprocess
@@ -341,6 +342,7 @@ class PreviewInterfaceTests(unittest.TestCase):
         self.env = dict(os.environ, HOME=str(self.home))
         self.env.pop("TMUX", None)
         self.env.pop("TMUX_PANE", None)
+        self.env.pop("TMUX_BACKUP_SESSIONS", None)
         self.env.pop("TLOAD_EXTRA_COMMANDS", None)
         self.env.pop("TLOAD_EXTRA_ARGV", None)
         bindir = self.home / "bin"
@@ -512,6 +514,146 @@ class PreviewInterfaceTests(unittest.TestCase):
             f"MISSING cwd; fallback: {self.home}; shell only (command suppressed: codex)",
         ):
             self.assertIn(value, output)
+
+    def test_all_aliases_restore_saved_targets_without_switching_attached_client(self):
+        module = SCRIPT.parents[2] / "home/.shell.d/tmux.sh"
+        env = {**self.env, "TMUX_BACKUP_SESSIONS": "0 1",
+               "PATH": str(SCRIPT.parent) + os.pathsep + self.env["PATH"]}
+
+        def shell(command, shell_name="bash"):
+            return subprocess.run(
+                [shell_name, *(["-O", "expand_aliases"] if shell_name == "bash" else []),
+                 "-c", f"source {shlex.quote(str(module))}; eval {shlex.quote(command)}"],
+                env=env, capture_output=True, text=True, timeout=10,
+            )
+
+        # Both shells load the same aliases.
+        for shell_name in ("bash", "zsh"):
+            if shutil.which(shell_name):
+                result = shell("alias tsave-all; alias tload-all", shell_name)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("tsave --all", result.stdout)
+                self.assertIn("tload --all --skip-missing", result.stdout)
+
+        # Match the dotfiles tmux configuration's window indexing.
+        self.tm("set-option", "-g", "base-index", "1")
+        for name in ("0", "1"):
+            self.tm("new-session", "-d", "-s", name, "-n", f"saved-{name}",
+                    "-c", str(self.home), "/bin/sh")
+        result = shell("tsave-all")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in ("0", "1"):
+            self.assertEqual(json.loads((self.saved / f"{name}.json").read_text())["session"], name)
+            self.tm("kill-session", "-t", f"={name}")
+
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        client = subprocess.Popen(
+            [self.tmux, "-S", str(self.socket), "attach-session", "-t", "=alpha"],
+            env={**env, "TERM": "xterm"}, stdin=slave, stdout=slave, stderr=slave,
+            start_new_session=True,
+        )
+        os.close(slave)
+        self.addCleanup(client.wait, timeout=5)
+        self.addCleanup(client.terminate)
+        deadline = time.monotonic() + 5
+        while not self.tm("list-clients", "-F", "#{session_name}").strip():
+            self.assertIsNone(client.poll())
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+        before = self.tm("list-panes", "-t", "=alpha", "-F", "#{pane_id}:#{pane_pid}")
+        saved = {name: (self.saved / f"{name}.json").read_bytes() for name in ("0", "1")}
+        for missing in ("0", "1", None, "both"):
+            with self.subTest(missing=missing):
+                for name, data in saved.items():
+                    (self.saved / f"{name}.json").write_bytes(data)
+                for name in (("0", "1") if missing == "both" else [missing] if missing else []):
+                    (self.saved / f"{name}.json").unlink()
+                result = shell("tload-all -y")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                expected = {"0", "1"} - ({"0", "1"} if missing == "both" else {missing})
+                for name in {"0", "1"} - expected:
+                    self.assertIn(f"No saved snapshot for session {name}; skipping.", result.stderr)
+                deadline = time.monotonic() + 10
+                while True:
+                    events = [json.loads(line) for line in (self.saved / "trace.log").read_text().splitlines()]
+                    if expected:
+                        invocation = result.stdout.split("invocation: ")[1].split()[0]
+                        failures = [e for e in events if e["invocation"] == invocation
+                                    and e["event"] == "process_failed"]
+                        self.assertFalse(failures, failures)
+                        completed = {e["session"] for e in events
+                                     if e["invocation"] == invocation and e["event"] == "apply_complete"}
+                        if completed == expected:
+                            break
+                    else:
+                        self.assertNotIn("Restoring", result.stdout)
+                        break
+                    self.assertLess(time.monotonic(), deadline, events[-5:])
+                    time.sleep(0.05)
+                self.assertEqual(self.tm("list-clients", "-F", "#{session_name}").strip(), "alpha")
+                self.assertEqual(before, self.tm("list-panes", "-t", "=alpha", "-F", "#{pane_id}:#{pane_pid}"))
+                self.assertEqual(set(self.tm("list-sessions", "-F", "#{session_name}").split()), expected | {"alpha"})
+                for name in expected:
+                    self.assertEqual(self.tm("display-message", "-p", "-t", f"={name}:", "#{window_name}").strip(), f"saved-{name}")
+                    self.assertEqual(self.tm("display-message", "-p", "-t", f"={name}:", "#{pane_current_path}").strip(), str(self.home))
+                    self.tm("kill-session", "-t", f"={name}")
+
+    def test_all_defaults_restore_from_stopped_server(self):
+        # Save without a selection, including a name that must be URL-decoded.
+        self.tm("new-session", "-d", "-s", "work space", "-n", "saved-work",
+                "-c", str(self.home), "/bin/sh")
+        result = subprocess.run(
+            [str(SCRIPT.with_name("tsave")), "--all"],
+            env=self.env, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({p.name for p in self.saved.glob("*.json")},
+                         {"alpha.json", "work%20space.json"})
+        self.tm("kill-server")
+        for selection in (None, ""):
+            with self.subTest(selection=selection):
+                env = dict(self.env)
+                if selection is not None:
+                    env["TMUX_BACKUP_SESSIONS"] = selection
+                result = subprocess.run(
+                    [str(SCRIPT.with_name("tload")), "--all", "--skip-missing", "-y"],
+                    env=env, capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                invocation = result.stdout.split("invocation: ")[1].split()[0]
+                deadline = time.monotonic() + 10
+                while True:
+                    events = [json.loads(line) for line in (self.saved / "trace.log").read_text().splitlines()]
+                    failures = [e for e in events if e["invocation"] == invocation
+                                and e["event"] == "process_failed"]
+                    self.assertFalse(failures, failures)
+                    completed = {e["session"] for e in events if e["invocation"] == invocation
+                                 and e["event"] == "apply_complete"}
+                    if completed == {"alpha", "work space"}:
+                        break
+                    self.assertLess(time.monotonic(), deadline, events[-5:])
+                    time.sleep(0.05)
+                self.assertEqual(set(self.tm("list-sessions", "-F", "#{session_name}").splitlines()),
+                                 {"alpha", "work space"})
+                self.assertEqual(self.tm("list-clients"), "")
+                self.assertEqual(self.tm("display-message", "-p", "-t", "=work space:0",
+                                         "#{window_name}:#{pane_current_path}").strip(),
+                                 f"saved-work:{self.home}")
+                self.tm("kill-server")
+        for saved in self.saved.glob("*.json"):
+            saved.unlink()
+        result = subprocess.run(
+            [str(SCRIPT.with_name("tload")), "--all", "--skip-missing"],
+            env=self.env, input="", capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("No saved sessions to restore.", result.stdout)
+        stopped = subprocess.run(
+            [self.tmux, "-S", str(self.socket), "list-sessions"],
+            env=self.env, capture_output=True, text=True, timeout=5,
+        )
+        self.assertNotEqual(stopped.returncode, 0)
 
     def test_extra_argv_exact_matching_and_fallbacks(self):
         entries = [["tool", "serve", "--port", "3000"], ["tool", "watch"],
