@@ -404,44 +404,118 @@ if REAL_GIT=$real_git PATH="$tmp/no-network:$PATH" AGENT_APPROVAL_DIR="$tmp/appr
 grep -qx 'Required default branch ref is unavailable: refs/remotes/origin/master' "$tmp/out" || fail 'offline: missing target message'
 [[ -e $marker && $(git rev-parse master) == "$before" && $(git branch --show-current) == feat/missing-cache ]] || fail 'offline: unresolved default changed state or consumed approval'
 
-# Optional plan protocol: capture before deletion, complete only after success.
-setup plan-hook
-git worktree add -qb feat/plan "$tmp/linked"
-cd "$tmp/linked"
-printf 'plan change\n' >> file
-git commit -qam plan
-mkdir "$tmp/helper"
-cat > "$tmp/helper/agent-task" << 'PLAN_HELPER'
+# Optional plan protocol: receipt follows integration and precedes all cleanup.
+for scenario in success offline record-failure delete-failure completion-failure cancel conflict push-failure unbound binding-failure; do
+  setup "plan-$scenario"
+  git worktree add -qb feat/plan "$tmp/linked"
+  cd "$tmp/linked"
+  printf 'plan change\n' >> file
+  git commit -qam plan
+  git push -q origin feat/plan
+  mkdir "$tmp/helper"
+  cat > "$tmp/helper/agent-task" << 'PLAN_HELPER'
 #!/usr/bin/env bash
 set -eu
 case $1 in
 finish-binding)
   [[ $(git branch --show-current) == feat/plan ]]
+  [[ $PLAN_SCENARIO != binding-failure ]] || exit 8
+  [[ $PLAN_SCENARIO != unbound ]] || exit 0
   echo selected-plan
   ;;
+finish-record)
+  [[ $# == 4 && $2 == selected-plan && $3 == refs/heads/main ]]
+  [[ -d $PLAN_LINKED && $(git branch --show-current) == feat/plan ]]
+  [[ $(git rev-parse "$3") == "$4" ]]
+  [[ $(git show -s --format=%P "$4") == "$PLAN_BASE" ]]
+  [[ $(git rev-parse "$4^{tree}") == $(git rev-parse 'HEAD^{tree}') ]]
+  if [[ $PLAN_SCENARIO != offline ]]; then
+    [[ $(git --git-dir="$PLAN_ORIGIN" rev-parse main) == "$4" ]]
+  fi
+  git show-ref --verify --quiet refs/heads/feat/plan
+  git --git-dir="$PLAN_ORIGIN" show-ref --verify --quiet refs/heads/feat/plan
+  [[ $PLAN_SCENARIO != record-failure ]] || exit 6
+  printf '%s\n' "$4" > "$PLAN_RECEIPT"
+  ;;
 finish-success)
-  [[ $2 == selected-plan ]]
+  [[ $2 == selected-plan && -s $PLAN_RECEIPT ]]
   [[ ! -e $PLAN_LINKED ]]
   ! git show-ref --verify --quiet refs/heads/feat/plan
+  if [[ $PLAN_SCENARIO != offline ]]; then
+    ! git --git-dir="$PLAN_ORIGIN" show-ref --verify --quiet refs/heads/feat/plan
+  fi
+  [[ $PLAN_SCENARIO != completion-failure ]] || exit 7
   echo completed > "$PLAN_RESULT"
-  exit "${PLAN_FAILURE:-0}"
   ;;
 *) exit 99 ;;
 esac
 PLAN_HELPER
-chmod +x "$tmp/helper/agent-task"
-export PLAN_LINKED="$tmp/linked" PLAN_RESULT="$tmp/result"
-printf 'n\n' | PATH="$tmp/helper:$PATH" "$gfinish" -m cancelled > "$tmp/out" 2>&1 || fail 'plan: cancel failed'
-[[ ! -e $PLAN_RESULT ]] || fail 'plan: completed on cancellation'
-# A failure in the success hook remains visible even after Git cleanup.
-if PATH="$tmp/helper:$PATH" PLAN_FAILURE=7 "$gfinish" -y > "$tmp/out" 2>&1; then
-  fail 'plan: swallowed completion failure'
-else
-  result=$?
-  [[ $result == 7 ]] || fail 'plan: changed completion failure status'
-fi
-cd "$tmp/repo"
-[[ $(cat "$PLAN_RESULT") == completed ]] || fail 'plan: missing post-deletion completion'
-unset PLAN_LINKED PLAN_RESULT
+  chmod +x "$tmp/helper/agent-task"
+  export PLAN_LINKED="$tmp/linked" PLAN_RESULT="$tmp/result" PLAN_RECEIPT="$tmp/receipt" \
+    PLAN_ORIGIN="$tmp/origin.git" PLAN_SCENARIO=$scenario PLAN_BASE
+  PLAN_BASE=$(git rev-parse main)
+  args=(-y -m plan)
+  expected_status=0
+  case $scenario in
+  offline)
+    args+=(--offline)
+    git remote set-url origin "$tmp/missing.git"
+    ;;
+  record-failure) expected_status=6 ;;
+  completion-failure) expected_status=7 ;;
+  binding-failure) expected_status=1 ;;
+  cancel) args=(-m plan) ;;
+  conflict)
+    printf 'conflicting change\n' >> "$tmp/repo/file"
+    git -C "$tmp/repo" commit -qam conflict
+    git -C "$tmp/repo" push -q origin main
+    expected_status=1
+    ;;
+  delete-failure | push-failure)
+    cat > "$tmp/origin.git/hooks/pre-receive" << 'REJECT'
+#!/bin/sh
+while read old new ref; do
+  case "$PLAN_SCENARIO:$ref:$new" in
+  delete-failure:refs/heads/feat/plan:0000000000000000000000000000000000000000 | push-failure:refs/heads/main:*) exit 1 ;;
+  esac
+done
+REJECT
+    chmod +x "$tmp/origin.git/hooks/pre-receive"
+    expected_status=1
+    ;;
+  esac
+  actual_status=0
+  PATH="$tmp/helper:$PATH" "$gfinish" "${args[@]}" <<< n > "$tmp/out" 2>&1 || actual_status=$?
+  [[ $actual_status == "$expected_status" ]] || fail "plan $scenario: exit $actual_status, expected $expected_status"
+  cd "$tmp/repo"
+  case $scenario in
+  success | offline)
+    [[ -s $PLAN_RECEIPT && $(cat "$PLAN_RESULT") == completed ]] || fail "plan $scenario: receipt/completion missing"
+    ;;
+  delete-failure | completion-failure)
+    [[ -s $PLAN_RECEIPT && ! -e $PLAN_RESULT && ! -e $PLAN_LINKED ]] || fail "plan $scenario: receipt lost or archived"
+    ! git show-ref --verify --quiet refs/heads/feat/plan || fail "plan $scenario: local feature remains"
+    grep -q 'plan receipt is recorded, but finalization failed' "$tmp/out" || fail "plan $scenario: receipt status missing"
+    grep -q 'agent-task complete selected-plan' "$tmp/out" || fail "plan $scenario: recovery command missing"
+    if [[ $scenario == delete-failure ]]; then
+      git --git-dir="$PLAN_ORIGIN" show-ref --verify --quiet refs/heads/feat/plan || fail 'plan: remote deletion was not rejected'
+      [[ $(git --git-dir="$PLAN_ORIGIN" rev-parse main) == $(cat "$PLAN_RECEIPT") ]] || fail 'plan: receipt does not match pushed squash'
+    fi
+    ;;
+  unbound)
+    [[ ! -e $PLAN_RECEIPT && ! -e $PLAN_RESULT && ! -e $PLAN_LINKED ]] || fail 'plan: unbound behavior changed'
+    ;;
+  *)
+    [[ ! -e $PLAN_RECEIPT && ! -e $PLAN_RESULT && -d $PLAN_LINKED ]] || fail "plan $scenario: premature receipt or cleanup"
+    git show-ref --verify --quiet refs/heads/feat/plan || fail "plan $scenario: feature deleted"
+    if [[ $scenario == record-failure ]]; then
+      grep -q 'receipt recording failed; feature cleanup has not started' "$tmp/out" || fail 'plan: recording failure status missing'
+      grep -q "agent-task finish-record selected-plan refs/heads/main $(git rev-parse main)" "$tmp/out" || fail 'plan: record retry command missing'
+      [[ $(git --git-dir="$PLAN_ORIGIN" rev-parse main) == $(git rev-parse main) ]] || fail 'plan: default not pushed before recording failure'
+    fi
+    ;;
+  esac
+done
+unset PLAN_LINKED PLAN_RESULT PLAN_RECEIPT PLAN_ORIGIN PLAN_SCENARIO PLAN_BASE
 
-echo 'PASS: gfinish messages, renamed branches, worktrees, agent approval, offline, and default branches'
+echo 'PASS: gfinish messages, renamed branches, worktrees, agent approval, offline, default branches, and plan receipts'

@@ -255,7 +255,18 @@ if ! merged=$(git merge-tree --write-tree --name-only "$old_default" "$feature")
   exit 1
 fi
 message_file=$(mktemp)
-trap 'rm -f -- "$message_file"' EXIT
+plan_recorded=false
+finish_exit() {
+  local exit_status=$?
+  rm -f -- "$message_file"
+  if ((exit_status != 0)) && $plan_recorded; then
+    echo "gfinish: squash $result is integrated into refs/heads/$default_branch; plan receipt is recorded, but finalization failed." >&2
+    echo "gfinish: inspect remaining feature cleanup; recover plan archival without merging again:" >&2
+    printf '  cd %q && agent-task complete %q\n' "$primary" "$plan_task" >&2
+  fi
+  exit "$exit_status"
+}
+trap finish_exit EXIT
 if ! write_squash_message "$message_file"; then
   echo "Squash commit was not made; $default_branch is unchanged." >&2
   exit 1
@@ -271,6 +282,20 @@ else
 fi
 if ! $offline; then
   git push origin "$default_branch"
+fi
+
+# Persist merge evidence while the explicit binding and feature still exist.
+# A recording failure must leave all feature cleanup for manual recovery.
+if [[ -n $plan_task ]]; then
+  if "$plan_helper" finish-record "$plan_task" "refs/heads/$default_branch" "$result"; then
+    plan_recorded=true
+  else
+    record_status=$?
+    echo "gfinish: squash $result is integrated into refs/heads/$default_branch, but plan receipt recording failed; feature cleanup has not started." >&2
+    echo "gfinish: fix the helper error and retry recording from this worktree before cleanup:" >&2
+    printf '  agent-task finish-record %q %q %q\n' "$plan_task" "refs/heads/$default_branch" "$result" >&2
+    exit "$record_status"
+  fi
 fi
 
 if [[ $current == "$primary" ]]; then
