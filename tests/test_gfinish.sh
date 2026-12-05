@@ -282,6 +282,76 @@ cd "$tmp/repo"
 finished feat/j 1
 [[ ! -e $linked_marker && -e $marker ]] || fail 'feat/j: wrong marker used up'
 
+# Conflicts retain the same linked-worktree approval for resolution and retry,
+# online and offline. Successful integration consumes only that marker.
+for mode in online offline; do
+  setup "approval-conflict-$mode"
+  approval_dir=$tmp/approval
+  mkdir "$approval_dir"
+  marker=$approval_dir/$(printf %s "$(realpath "$tmp/repo")" | sha256sum | cut -c1-64)
+  touch "$marker"
+  git worktree add -qb feat/retry "$tmp/linked" main
+  cd "$tmp/linked"
+  printf 'feature\n' > file
+  git commit -qam feature
+  git push -q origin feat/retry
+  printf 'default\n' > "$tmp/repo/file"
+  git -C "$tmp/repo" commit -qam default
+  git -C "$tmp/repo" push -q origin main
+  linked_marker=$approval_dir/$(printf %s "$(realpath "$tmp/linked")" | sha256sum | cut -c1-64)
+  touch "$linked_marker"
+  cp -p "$linked_marker" "$tmp/original-marker"
+  args=(-y -m retry)
+  if [[ $mode == offline ]]; then args+=(--offline); fi
+  before=$(git rev-parse main)
+  if AGENT_APPROVAL_DIR=$approval_dir "$gfinish" "${args[@]}" > "$tmp/out" 2>&1; then fail "$mode: conflict accepted"; fi
+  grep -qx '  file' "$tmp/out" || fail "$mode: conflict not detected"
+  [[ -e $linked_marker && ! $linked_marker -nt $tmp/original-marker && ! $linked_marker -ot $tmp/original-marker ]] || fail "$mode: approval consumed or refreshed"
+  grep -q 'approval retained; resolve on feat/retry and retry before the original approval expires' "$tmp/out" || fail "$mode: retry guidance missing"
+  [[ $(git rev-parse main) == "$before" && $(git branch --show-current) == feat/retry && -z $(git status --porcelain) ]] || fail "$mode: conflict changed checkout"
+  if git merge --no-edit main > "$tmp/merge-out" 2>&1; then fail "$mode: expected resolution conflict"; fi
+  printf 'default\nfeature\n' > file
+  git add file
+  git commit -qm 'Resolve default conflict'
+  AGENT_APPROVAL_DIR=$approval_dir "$gfinish" "${args[@]}" > "$tmp/out" 2>&1 || fail "$mode: retry with same approval failed"
+  cd "$tmp/repo"
+  [[ $(cat file) == $'default\nfeature' && $(git log -1 --format=%s) == retry ]] || fail "$mode: resolution not integrated"
+  [[ ! -e $linked_marker && -e $marker && ! -e $tmp/linked ]] || fail "$mode: retry approval or cleanup"
+  if [[ $mode == online ]]; then
+    [[ $(git --git-dir="$tmp/origin.git" rev-parse main) == $(git rev-parse main) ]] || fail 'online: retry not pushed'
+  else
+    [[ $(git --git-dir="$tmp/origin.git" rev-parse main) == "$before" ]] || fail 'offline: retry pushed'
+  fi
+done
+
+# Failures other than conflicts still stop and consume approval after detection.
+for failure in editor merge-tree; do
+  setup "approval-failure-$failure"
+  change feat/failure
+  approval_dir=$tmp/approval
+  mkdir "$approval_dir"
+  marker=$approval_dir/$(printf %s "$(realpath "$tmp/repo")" | sha256sum | cut -c1-64)
+  touch "$marker"
+  mkdir "$tmp/shim"
+  cat > "$tmp/shim/git" << 'MERGE_ERROR'
+#!/usr/bin/env bash
+if [[ $1 == merge-tree ]]; then echo 'test: merge-tree fatal error' >&2; exit 128; fi
+exec /usr/bin/git "$@"
+MERGE_ERROR
+  chmod +x "$tmp/shim/git"
+  test_path=$PATH
+  if [[ $failure == merge-tree ]]; then test_path="$tmp/shim:$PATH"; fi
+  before=$(git rev-parse main)
+  if PATH=$test_path GIT_EDITOR=false AGENT_APPROVAL_DIR=$approval_dir "$gfinish" <<< y > "$tmp/out" 2>&1; then fail "$failure: failure accepted"; fi
+  if [[ $failure == editor ]]; then
+    grep -q 'Squash commit was not made' "$tmp/out" || fail 'editor: expected failure missing'
+  else
+    grep -q 'test: merge-tree fatal error' "$tmp/out" || fail 'merge-tree: expected failure missing'
+  fi
+  [[ ! -e $marker && $(git rev-parse main) == "$before" && $(git branch --show-current) == feat/failure && -z $(git status --porcelain) ]] || fail "$failure: approval or checkout changed"
+  ! grep -q 'approval retained' "$tmp/out" || fail "$failure: conflict retry offered"
+done
+
 # --- Offline: with origin unreachable, gfinish fails unless --offline, which
 # squashes into local main, pushes nothing, and prints the follow-up commands.
 setup offline

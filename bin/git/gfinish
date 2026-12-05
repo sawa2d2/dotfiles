@@ -106,10 +106,11 @@ if [[ -n $(git status --porcelain) ]]; then
 fi
 
 # An agent (AGENT_APPROVAL_DIR is set by its launch wrapper) may finish only
-# after the user's prompt was exactly "approved", which leaves a marker for
+# after an exact approval prompt leaves a marker for
 # the real top level of the session's worktree. The key is per worktree, not
 # per repository, so approving in one session cannot finish a branch that
-# another session works on. The marker is used up before merging.
+# another session works on. Only a detected merge conflict retains the marker
+# for resolution and retry within its original expiry.
 approval_marker=
 if [[ -n ${AGENT_APPROVAL_DIR:-} ]]; then
   approval_top=$(realpath -- "$(git rev-parse --show-toplevel)")
@@ -244,14 +245,20 @@ if [[ -n $plan_helper ]]; then
     exit 1
   }
 fi
-if [[ -n $approval_marker ]]; then
+old_default=$(git rev-parse "$default_branch")
+merge_status=0
+merged=$(git merge-tree --write-tree --name-only "$old_default" "$feature") || merge_status=$?
+# merge-tree returns 1 for conflicts; other failures still consume approval.
+if [[ -n $approval_marker && $merge_status != 1 ]]; then
   rm -f -- "$approval_marker"
 fi
-old_default=$(git rev-parse "$default_branch")
-if ! merged=$(git merge-tree --write-tree --name-only "$old_default" "$feature"); then
+if ((merge_status != 0)); then
   echo "Squash of $feature into $default_branch conflicts; merge $default_branch into $feature first:" >&2
   # After the tree ID: conflicted paths, a blank line, then merge messages.
   sed -n '2,/^$/p' <<< "$merged" | sed '/^$/d; s/^/  /' >&2
+  if [[ -n $approval_marker && $merge_status == 1 ]]; then
+    echo "gfinish: approval retained; resolve on $feature and retry before the original approval expires." >&2
+  fi
   exit 1
 fi
 message_file=$(mktemp)
