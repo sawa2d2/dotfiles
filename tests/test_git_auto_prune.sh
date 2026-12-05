@@ -43,7 +43,7 @@ setup() {
 
 run() {
   local shell=$1 dir=$2 cmd=$3
-  (cd "$dir/repo" && env DOTPATH="$ROOT" PATH="$ROOT/bin/git:/usr/bin:/bin" \
+  (cd "$dir/repo" && env DOTPATH="$ROOT" PATH="$dir/helper:$ROOT/bin/git:/usr/bin:/bin" \
     "$shell" -c "source '$ROOT/home/.shell.d/git.sh'; $cmd" 2>&1)
 }
 
@@ -70,6 +70,23 @@ for shell in bash zsh; do
   # The wrapper preserves git's exit status.
   run "$shell" "$dir" 'git fetch --no-such-option; echo "status=$?"' |
     grep -q 'status=129' || fail "$shell: exit status not preserved"
+  # Optional reconciliation runs only after successful synchronization and its
+  # failures remain visible instead of being treated as helper absence.
+  mkdir "$dir/helper"
+  cat > "$dir/helper/agent-task" << 'HELPER'
+#!/usr/bin/env bash
+[[ $1 == reconcile ]] || exit 99
+printf 'reconciled\n' >> ../reconcile-log
+exit "${RECONCILE_FAILURE:-0}"
+HELPER
+  chmod +x "$dir/helper/agent-task"
+  run "$shell" "$dir" 'git status -s; git fetch --no-such-option' >/dev/null || true
+  [[ ! -e $dir/reconcile-log ]] || fail "$shell: reconciled without sync success"
+  run "$shell" "$dir" 'git fetch -q' >/dev/null || fail "$shell: reconcile failed"
+  [[ $(cat "$dir/reconcile-log") == reconciled ]] || fail "$shell: did not reconcile"
+  run "$shell" "$dir" 'export RECONCILE_FAILURE=7; git pull -q; echo "result=$?"' |
+    grep -q 'result=7' || fail "$shell: swallowed reconcile failure"
+
 done
 
 echo 'PASS: git fetch/pull wrapper prunes squash-merged branches'

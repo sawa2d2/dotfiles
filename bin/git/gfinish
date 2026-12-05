@@ -234,6 +234,16 @@ fi
 git diff --stat "$default_branch" "$feature"
 confirm "Continue?" || exit 0
 
+# Plan ownership stays in agent-config. No helper or no explicit binding is
+# normal; helper errors must stop finalization rather than lose an association.
+plan_task=
+plan_helper=$(command -v agent-task || true)
+if [[ -n $plan_helper ]]; then
+  plan_task=$("$plan_helper" finish-binding) || {
+    printf '%s\n' "$plan_task" >&2
+    exit 1
+  }
+fi
 if [[ -n $approval_marker ]]; then
   rm -f -- "$approval_marker"
 fi
@@ -334,5 +344,8 @@ if $offline; then
     echo "  git push origin --delete $feature"
   fi
   echo "If origin/$default_branch moved meanwhile, run 'git pull --rebase origin $default_branch' on $default_branch before pushing."
+fi
+if [[ -n $plan_task ]]; then
+  "$plan_helper" finish-success "$plan_task"
 fi
 echo "Finished: $feature -> $default_branch"

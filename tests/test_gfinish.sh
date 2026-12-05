@@ -12,6 +12,8 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.
 # Agents run these tests with AGENT_APPROVAL_DIR set; only the approval
 # section below sets it.
 unset AGENT_APPROVAL_DIR
+# Exercise optional-helper absence without consulting installed user state.
+export PATH=/usr/bin:/bin
 
 fail() {
   printf 'FAIL: %s\n--- output ---\n%s\n' "$1" "$(cat "$tmp/out" 2> /dev/null)" >&2
@@ -401,5 +403,45 @@ git update-ref -d refs/remotes/origin/master
 if REAL_GIT=$real_git PATH="$tmp/no-network:$PATH" AGENT_APPROVAL_DIR="$tmp/approval" "$gfinish" -y --offline > "$tmp/out" 2>&1; then fail 'offline: missing cached target accepted'; fi
 grep -qx 'Required default branch ref is unavailable: refs/remotes/origin/master' "$tmp/out" || fail 'offline: missing target message'
 [[ -e $marker && $(git rev-parse master) == "$before" && $(git branch --show-current) == feat/missing-cache ]] || fail 'offline: unresolved default changed state or consumed approval'
+
+# Optional plan protocol: capture before deletion, complete only after success.
+setup plan-hook
+git worktree add -qb feat/plan "$tmp/linked"
+cd "$tmp/linked"
+printf 'plan change\n' >> file
+git commit -qam plan
+mkdir "$tmp/helper"
+cat > "$tmp/helper/agent-task" << 'PLAN_HELPER'
+#!/usr/bin/env bash
+set -eu
+case $1 in
+finish-binding)
+  [[ $(git branch --show-current) == feat/plan ]]
+  echo selected-plan
+  ;;
+finish-success)
+  [[ $2 == selected-plan ]]
+  [[ ! -e $PLAN_LINKED ]]
+  ! git show-ref --verify --quiet refs/heads/feat/plan
+  echo completed > "$PLAN_RESULT"
+  exit "${PLAN_FAILURE:-0}"
+  ;;
+*) exit 99 ;;
+esac
+PLAN_HELPER
+chmod +x "$tmp/helper/agent-task"
+export PLAN_LINKED="$tmp/linked" PLAN_RESULT="$tmp/result"
+printf 'n\n' | PATH="$tmp/helper:$PATH" "$gfinish" -m cancelled > "$tmp/out" 2>&1 || fail 'plan: cancel failed'
+[[ ! -e $PLAN_RESULT ]] || fail 'plan: completed on cancellation'
+# A failure in the success hook remains visible even after Git cleanup.
+if PATH="$tmp/helper:$PATH" PLAN_FAILURE=7 "$gfinish" -y > "$tmp/out" 2>&1; then
+  fail 'plan: swallowed completion failure'
+else
+  result=$?
+  [[ $result == 7 ]] || fail 'plan: changed completion failure status'
+fi
+cd "$tmp/repo"
+[[ $(cat "$PLAN_RESULT") == completed ]] || fail 'plan: missing post-deletion completion'
+unset PLAN_LINKED PLAN_RESULT
 
 echo 'PASS: gfinish messages, renamed branches, worktrees, agent approval, offline, and default branches'

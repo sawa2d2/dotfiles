@@ -3,11 +3,16 @@ ghome() {
   cd $GIT_PROJECT_ROOT
 }
 
-# Delete local branches squash-merged on origin after a successful fetch or pull.
+# Reconcile explicit plan PRs and prune after a successful fetch or pull.
 # gprune refetches with --prune because a plain fetch keeps deleted remote refs.
 git() {
   command git "$@" || return
   case ${1:-} in
-    fetch|pull) command gprune --quiet || true ;;
+    fetch|pull)
+      if command -v agent-task >/dev/null 2>&1; then
+        command agent-task reconcile || return
+      fi
+      command gprune --quiet || true
+      ;;
   esac
 }
