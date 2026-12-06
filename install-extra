@@ -94,8 +94,15 @@ else
     done
 fi
 
-# Keep third-party iTerm2 color schemes outside the dotfiles repository.
 if [[ $(uname -s) == Darwin ]]; then
+    # app-read is available through the existing bin/ PATH. Do not install or
+    # upgrade Peekaboo implicitly: its AX schema is version-specific.
+    for app_read_dependency in python3 peekaboo; do
+        if ! command -v "$app_read_dependency" >/dev/null 2>&1; then
+            echo "WARNING: app-read requires $app_read_dependency (Peekaboo v4.9.11); see README.md" >&2
+        fi
+    done
+    # Keep third-party iTerm2 color schemes outside the dotfiles repository.
     iterm_schemes="$HOME/.local/share/iTerm2-Color-Schemes"
     if [[ -e "$iterm_schemes" || -L "$iterm_schemes" ]]; then
         echo "SKIP: $iterm_schemes"

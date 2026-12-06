@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Read local app Accessibility text through the verified Peekaboo CLI schema."""
+
+import argparse
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+
+TEXT_FIELDS = ("role", "ax_role", "role_description", "title", "label", "value", "description", "help")
+
+
+def invoke(peekaboo, arguments, *, env=None):
+    result = subprocess.run([peekaboo, *arguments], capture_output=True, text=True, env=env)
+    try:
+        envelope = json.loads(result.stdout)
+    except ValueError as error:
+        raise ValueError("Peekaboo returned invalid JSON; snapshot cleanup cannot be confirmed") from error
+    if not isinstance(envelope, dict):
+        raise ValueError("unexpected Peekaboo response")
+    if result.returncode or envelope.get("success") is not True:
+        detail = envelope.get("error", {})
+        raise ValueError(f"Peekaboo failed: {detail}; snapshot cleanup cannot be confirmed")
+    if not isinstance(envelope.get("data"), dict):
+        raise ValueError("Peekaboo response has no data object")
+    return result.stdout, envelope["data"]
+
+
+def read_app(peekaboo, app):
+    # v4.9.11 returns before reading any GameBridge manifest with this limit.
+    observation_env = dict(os.environ, PEEKABOO_GAMEBRIDGE_MAX_MANIFEST_BYTES="0")
+    raw, data = invoke(peekaboo, ["see", "--app", app, "--tree", "--no-screenshot",
+                                  "--fresh", "--json", "--no-remote"], env=observation_env)
+    snapshot = data.get("snapshot_id")
+    if snapshot is not None:
+        if not isinstance(snapshot, str) or not re.fullmatch(r"ps1_[0-9a-f]{32}", snapshot):
+            raise ValueError("unexpected snapshot ID; refusing cleanup")
+        # Never prune other observations or touch the cache directly.
+        try:
+            _, cleaned = invoke(peekaboo, ["clean", "--snapshot", snapshot, "--json", "--no-remote"])
+            if cleaned.get("snapshotsRemoved") != 1 or cleaned.get("dryRun") is not False:
+                raise ValueError("snapshot removal was not confirmed")
+        except (OSError, ValueError) as error:
+            raise ValueError(f"cleanup failed for {snapshot}: {error}") from error
+    elif data.get("snapshot_reusable") is not False:
+        raise ValueError("missing snapshot ID; snapshot cleanup cannot be confirmed")
+    return raw, data
+
+
+def process_read(data):
+    elements = data.get("ui_elements")
+    if not isinstance(elements, list) or not all(isinstance(row, dict) for row in elements):
+        raise ValueError("unexpected Peekaboo ui_elements schema")
+    rows = []
+    for row in elements:
+        projected = {}
+        for key in TEXT_FIELDS:
+            value = row.get(key)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"unexpected Peekaboo element field: {key}")
+            if value:
+                projected[key] = value
+        if any(projected.get(key, "").strip() for key in ("title", "label", "value", "description", "help")):
+            rows.append(projected)
+    return {
+        "application": data.get("application_name"),
+        "window": data.get("window_title"),
+        "semantic_scope": data.get("semantic_scope"),
+        "truncation": data.get("truncation"),
+        "relationships": "unavailable: Peekaboo v4.9.11 exposes no ancestry; order is role-grouped",
+        "elements": rows,
+    }
+
+
+def plain_text(data, listing):
+    if listing:
+        return "\n".join(f"{app.get('name', '')}\t{app.get('bundle_id', '')}\t{app.get('pid', '')}"
+                         for app in data["apps"])
+    lines = [f"Application: {data['application'] or ''}", f"Window: {data['window'] or ''}",
+             f"Scope: {data['semantic_scope'] or ''}", f"Relationships: {data['relationships']}"]
+    if data["truncation"]:
+        lines.append("Truncation: " + json.dumps(data["truncation"], ensure_ascii=False))
+    if not data["elements"]:
+        lines.append("No accessible text exposed.")
+    for row in data["elements"]:
+        lines.append("")
+        for key, value in row.items():
+            # Indent continuation lines to retain field and element boundaries.
+            lines.append(f"  {key}: " + value.replace("\n", "\n    "))
+    return "\n".join(lines)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("app", nargs="?", help="running app name or bundle ID (default: Slack)")
+    parser.add_argument("--list", action="store_true", help="list running apps, including hidden apps")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true", help="emit processed JSON")
+    output.add_argument("--raw", action="store_true", help="emit original Peekaboo JSON (includes IDs/coordinates)")
+    args = parser.parse_args()
+    if args.list and args.app:
+        parser.error("--list cannot be combined with an app")
+    if args.app and args.app.startswith("-"):
+        parser.error("app names must not start with a dash")
+    if platform.system() != "Darwin":
+        parser.exit(1, "app-read: macOS only\n")
+    peekaboo = shutil.which("peekaboo")
+    if not peekaboo:
+        parser.exit(1, "app-read: Peekaboo v4.9.11 is required; see README.md\n")
+    try:
+        version = subprocess.run([peekaboo, "--version"], capture_output=True, text=True)
+        if version.returncode or not re.match(r"Peekaboo 4\.9\.11(?:\s|$)", version.stdout):
+            raise ValueError("requires Peekaboo v4.9.11; other schemas have not been verified")
+        if args.list:
+            raw, data = invoke(peekaboo, ["app", "list", "--include-hidden", "--json", "--no-remote"])
+            if not isinstance(data.get("apps"), list) or not all(isinstance(app, dict) for app in data["apps"]):
+                raise ValueError("unexpected Peekaboo app list schema")
+            processed = {"apps": [{key: app.get(key) for key in ("name", "bundle_id", "pid")}
+                                  for app in data["apps"]], "warnings": data.get("warnings", [])}
+        else:
+            app = args.app or "Slack"
+            raw, data = read_app(peekaboo, app)
+            processed = process_read(data)
+        if args.raw:
+            sys.stdout.write(raw)
+        elif args.json:
+            print(json.dumps(processed, ensure_ascii=False, indent=2))
+        else:
+            print(plain_text(processed, args.list))
+            if args.list:
+                for warning in processed["warnings"]:
+                    print(f"app-read: {warning}", file=sys.stderr)
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"app-read: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -31,6 +31,8 @@
     # all ssh -X offers anyway.
     mpv
   ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [
+    # app-read uses Python's standard library; Peekaboo is installed separately.
+    python3
     # Neovim's ime-switch.lua switches the input source with macism.
     macism
   ];

@@ -326,6 +326,90 @@ uncommitted Japanese text before Neovim receives keystrokes, so finish or
 cancel an active conversion before leaving Insert mode. `Ctrl+C` is mapped to
 `Esc` in Insert mode, so it switches the IME as well.
 
+## Passive local app reading (macOS)
+
+`app-read` reads text exposed by a running app's Accessibility (AX) interface.
+Slack is the default and initial live validation target; other app names or
+bundle IDs are accepted. App names starting with a dash are rejected.
+
+```bash
+app-read                       # Slack, plain text
+app-read Slack --json          # Processed per-element text
+app-read com.apple.TextEdit     # Another running app
+app-read Slack --raw            # Original JSON, including IDs and coordinates
+app-read --list                 # Running regular apps, including hidden apps
+app-read --list --json
+```
+
+Requires macOS 14+, Python 3 and **Peekaboo v4.9.11** on PATH; other versions
+are rejected before observation. Install the matching architecture archive from
+[the release](https://github.com/openclaw/Peekaboo/releases/tag/v4.9.11), checking
+its `checksums.txt`. Nix supplies Python on Darwin; otherwise install Python 3
+separately (e.g. `brew install python`). The installer warns about missing macOS
+dependencies without installing Peekaboo. Existing dotfiles PATH setup exposes
+`bin/app-read`; Linux dependencies are unchanged and invocation exits immediately.
+Grant Accessibility access to the executable/terminal macOS identifies. Screen
+Recording permission is not required for this AX path. Start the target yourself.
+
+The fixed observation is `peekaboo see --app APP --tree --no-screenshot --fresh
+--json --no-remote`, using a subprocess argument array. It does not launch or
+focus apps, click, type, scroll, capture screens, use OCR/AI, call Slack APIs or
+transfer content. There is no arbitrary flag passthrough, service or monitoring.
+In [v4.9.11 source](https://github.com/openclaw/Peekaboo/tree/96905c52e4231e8ee3b004500ffbafeb5ca3e7c0),
+`SeeCommand+DetectionPipeline.swift` selects tree-only detection with
+`shouldFocusWebContent: false`; `ElementDetectionService.swift` selects detached
+`inspectReadOnlyElements`. `--no-remote` selects caller-local execution. Only the
+observation subprocess receives `PEEKABOO_GAMEBRIDGE_MAX_MANIFEST_BYTES=0`:
+[GameBridgeDetectionService.readManifest](https://github.com/openclaw/Peekaboo/blob/v4.9.11/Core/PeekabooAutomationKit/Sources/PeekabooAutomationKit/Services/GameBridge/GameBridgeDetectionService.swift)
+returns nil before reading the manifest bytes with this limit (a freshness
+metadata check can still occur), keeping other app targets on AX observation.
+
+Processed output retains nonblank text and its role metadata per element:
+`title`, `label`, `value`, `description`, `help`, `role`, `ax_role` and
+`role_description`. It omits role-only rows, geometry, rendering paths, IDs and
+capabilities. Combined body/author/time/channel fields stay together; separate
+rows are never joined. The tagged `UIElementSummary` has no ancestry and
+`DetectedElements.all` concatenates role buckets: order is **not** AX traversal
+or conversation chronology. Unexposed relationships cannot be recovered. Window,
+semantic scope and truncation remain visible; sparse/empty results have no active
+fallback. `--raw` retains the original envelope, including IDs and stale paths.
+
+Tree-only reads still call `storeDetectionResult`. The tagged
+`SnapshotManager+Helpers.swift` uses `~/.peekaboo/snapshots` regardless of
+`PEEKABOO_CONFIG_DIR`; no supported no-persistence option was found. Before
+emitting content, app-read runs `peekaboo clean --snapshot RETURNED_ID --json
+--no-remote` and requires confirmation of exactly one removal. It never prunes
+other snapshots. Partial nonreusable results are cleaned upstream. This is
+**transient persistence**, not zero writes: cache metadata/latest selection may
+change, and interruption or malformed/error output may leave a snapshot. Cleanup
+failure exits nonzero and names the known ID; retry only that exact scoped clean
+command. Never use global pruning to recover an app-read result.
+
+Live Slack checks below remain **unrun**: development ran on Linux without
+Peekaboo. `python3 tests/test_app_read.py -q` exercises synthetic CLI envelopes,
+arguments, subprocess environment isolation, per-element boundaries, omissions,
+raw/list modes and cleanup/error handling; it does not prove real AX coverage.
+On a Mac, run from this checkout with a known Slack message visible and the
+terminal frontmost. Compare author/time/channel/body only where exposed together.
+
+```bash
+export PATH="$PWD/bin:$PATH"
+peekaboo --version  # Must report Peekaboo 4.9.11.
+app-read --list  # Slack appears with name, bundle ID and PID.
+app-read Slack  # Known exposed text; terminal stays frontmost.
+app-read Slack --json  # Same element boundaries; no IDs/coordinates.
+app-read Slack --raw | python3 -c 'import json,pathlib,sys; d=json.load(sys.stdin)["data"]; s=d.get("snapshot_id"); assert s is None or not (pathlib.Path.home()/".peekaboo/snapshots"/s).exists(); print("Own snapshot absent; scope:",d.get("semantic_scope"),"truncation:",d.get("truncation"))'
+python3 -c 'import pathlib,subprocess; root=pathlib.Path.home()/".peekaboo/snapshots"; files=lambda: {str(p.relative_to(root)) for p in root.rglob("*") if p.name=="snapshot.json" or p.suffix.lower() in (".png",".jpg",".jpeg")}; before=files(); subprocess.run(["app-read","Slack"],stdout=subprocess.DEVNULL,check=True); assert files()==before; print("Existing snapshot/image files preserved; no additions")'
+before=$(peekaboo app list --json --no-remote | python3 -c 'import json,sys; print([a["pid"] for a in json.load(sys.stdin)["data"]["apps"] if a["is_active"]])'); app-read Slack >/dev/null && after=$(peekaboo app list --json --no-remote | python3 -c 'import json,sys; print([a["pid"] for a in json.load(sys.stdin)["data"]["apps"] if a["is_active"]])') && test "$before" = "$after"  # Exit 0, no focus change between samples.
+```
+
+Run without concurrent Peekaboo operations for the file comparison. Foreground
+PID samples cannot exclude a transient focus change. Repeat with Slack hidden
+(expect unchanged focus, possibly sparse text), then closed (expect nonzero, no
+launch). In a disposable terminal without Accessibility permission, expect a
+nonzero permission failure without a capture fallback. Other apps' live AX
+coverage also remains unverified.
+
 ## Installing dependencies
 
 ### Nix installation
