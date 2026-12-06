@@ -117,6 +117,13 @@ highlight NormalFloat guifg=$COLOR_FG guibg=$COLOR_INACTIVE
 highlight LineNr guifg=#bcbcbc guibg=#393939 ctermfg=250 ctermbg=237
 highlight CursorLineNr guifg=#ffffff guibg=#393939 ctermfg=15 ctermbg=237
 highlight SignColumn guibg=#393939 ctermbg=237
+" Emphasize only the top two Markdown heading levels in Neovim.
+if has('nvim')
+  highlight markdownH1 guifg=fg guibg=$COLOR_ACTIVE gui=bold cterm=bold
+  highlight markdownH2 guifg=fg guibg=NONE gui=bold,underline cterm=bold,underline
+  highlight! link markdownH1Delimiter markdownH1
+  highlight! link markdownH2Delimiter markdownH2
+endif
 highlight DotfilesHoverPadding guifg=$COLOR_INACTIVE guibg=$COLOR_INACTIVE
 highlight StatusLine guifg=$COLOR_WHITE guibg=$COLOR_ACTIVE
 highlight StatusLineNC guifg=$COLOR_FG guibg=$COLOR_INACTIVE

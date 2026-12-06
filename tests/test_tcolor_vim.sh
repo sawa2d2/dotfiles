@@ -68,6 +68,31 @@ for EDITOR_CMD in vim nvim; do
   bash "$ROOT/bin/tcolor" -t colored grey > /dev/null
 done
 
+# Inspect effective Markdown syntax highlights, including heading markers.
+cat > "$TMP/markdown.vim" <<'VIM'
+colorscheme default
+new
+call setline(1, ['# One', '## Two', '### Three', '#### Four', '##### Five', '###### Six', 'plain text'])
+setlocal syntax=markdown
+let s:before = map(range(3, 7), 'hlget(synIDattr(synID(v:val, strlen(getline(v:val)), 1), "name"), 1)')
+source ~/dotfiles/theme/generated/vim.theme.vim
+for s:line in [1, 2]
+    for s:column in [1, strlen(getline(s:line))]
+        let s:id = synIDtrans(synID(s:line, s:column, 1))
+        call assert_equal('1', synIDattr(s:id, 'bold', 'gui'))
+        call assert_equal(s:line == 1 ? '#393939' : '', synIDattr(s:id, 'bg#', 'gui'))
+        call assert_equal(s:line == 2 ? '1' : '', synIDattr(s:id, 'underline', 'gui'))
+        call assert_equal(synIDattr(hlID('Normal'), 'fg#', 'gui'), synIDattr(s:id, 'fg#', 'gui'))
+    endfor
+endfor
+call assert_equal(s:before, map(range(3, 7), 'hlget(synIDattr(synID(v:val, strlen(getline(v:val)), 1), "name"), 1)'))
+call writefile(empty(v:errors) ? ['PASS'] : v:errors, $OUT)
+VIM
+if command -v nvim > /dev/null; then
+  out=$(run_editor nvim -S "$TMP/markdown.vim")
+  [[ $out == PASS ]] || fail 'Neovim: Markdown heading highlights'
+fi
+
 # Outside tmux nothing is queried.
 out=$(run_editor vim -c 'call writefile([synIDattr(hlID("DotStatusMode"), "bg#", "gui")], $OUT)')
 [[ $out == '#9180d8' ]] || fail 'outside tmux'
