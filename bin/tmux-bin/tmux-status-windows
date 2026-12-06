@@ -87,9 +87,9 @@ attention_bg=${attention_bg:-magenta}
 
 row=0
 used=0
-# Keep the clock expansion in the cached rows so status-interval animates them
+# Keep the frame expansion in cached rows so the native timer animates them
 # without rerunning the renderer. Every frame occupies one column.
-spinner='#{?#{==:#{e|%:#{T:@tmux_spinner_clock},4},0},⠋,#{?#{==:#{e|%:#{T:@tmux_spinner_clock},4},1},⠙,#{?#{==:#{e|%:#{T:@tmux_spinner_clock},4},2},⠹,⠸}}}'
+spinner='#{s/0/⠋/;s/1/⠙/;s/2/⠹/;s/3/⠸/;s/4/⠼/;s/5/⠴/;s/6/⠦/;s/7/⠧/;s/8/⠇/;s/9/⠏/:@tmux_spinner_frame}'
 # attention comes last because read collapses an empty tab-separated field.
 while IFS=$'\t' read -r label active working attention; do
   [[ -n $label ]] || continue

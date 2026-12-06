@@ -59,11 +59,14 @@ row=$(render)
 tmux set-option -t "$session" @tmux_window_row0 "$row"
 frame() { tmux display-message -p -t "$session" '#{E:@tmux_window_row0}'; }
 first=$(frame)
-[[ $first =~ 2:beta\ [⠋⠙⠹⠸]\  ]] || fail "busy spinner: $first"
+[[ $first =~ 2:beta\ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\  ]] || fail "busy spinner: $first"
 [[ $first == *' 1:alpha '* && $first == *' 3:gamma '* ]] || fail "labels: $first"
-# Expand the same cached row after the clock advances: no resync or tool hook.
-sleep 1.1
-[[ $(frame) != "$first" ]] || fail 'cached spinner did not animate'
+# Advancing the shared frame changes the cached row without rerendering.
+frames=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+for index in "${!frames[@]}"; do
+  tmux set-option -g @tmux_spinner_frame "$index"
+  [[ $(frame) == *"2:beta ${frames[$index]} "* ]] || fail "cycle frame $index"
+done
 [[ $(bash "$ROOT/bin/tmux-bin/tmux-status-windows" --rows "$session" 62) == 2 ]] || fail 'busy wrapping'
 [[ $(bash "$ROOT/bin/tmux-bin/tmux-status-windows" 1 "$session" 62) == *' 3:gamma '* ]] || fail 'busy overflow row'
 # The active window animates too, including when attention is retained.
@@ -90,5 +93,96 @@ sleep 0.3
 tmux select-window -t test:3
 sleep 0.3
 [[ -z $(tmux show-options -wqv -t test:3 @agent_attention) && $(status_of 3) == waiting ]] || fail 'waiting not acknowledged'
+
+# Observe actual status bytes on two attached PTYs, not just format expansion.
+# Reloading the config must not multiply the timer; detached/idle sessions stop.
+python3 - "$ROOT" <<'PYTEST'
+import codecs
+import fcntl
+import os
+import pty
+import re
+import select
+import statistics
+import struct
+import subprocess
+import sys
+import termios
+import time
+
+root = sys.argv[1]
+frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+# Unicode braille bits: left column 1,2,3; right column 4,5,6.
+# The trail turns clockwise around all six positions, including the wrap.
+dots = [(1, 2, 4), (1, 4, 5), (1, 4, 5, 6), (4, 5, 6),
+        (3, 4, 5, 6), (3, 5, 6), (2, 3, 6), (1, 2, 3, 6),
+        (1, 2, 3), (1, 2, 3, 4)]
+assert [ord(g) - 0x2800 for g in frames] == [
+    sum(1 << (d - 1) for d in positions) for positions in dots]
+
+def tm(*args):
+    return subprocess.check_output(["tmux", *args], text=True).strip()
+
+def sync():
+    tm("run-shell", tm("show-options", "-gqv", "@agent_status_hook"))
+
+clients = []
+try:
+    tm("set-option", "-w", "-t", "test:2", "@agent_status", "working")
+    for _ in range(2):
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 120, 0, 0))
+        client = subprocess.Popen(["tmux", "attach-session", "-t", "test"],
+                                  stdin=slave, stdout=slave, stderr=slave,
+                                  env=dict(os.environ, TERM="xterm-256color"))
+        os.close(slave)
+        clients.append((master, client))
+    sync()
+    tm("source-file", root + "/home/.tmux.conf")
+    # Drain startup/reload redraws before timing steady-state frame changes.
+    def observe(seconds):
+        events = {fd: [] for fd, _ in clients}
+        decoders = {fd: codecs.getincrementaldecoder("utf-8")("replace") for fd in events}
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            ready, _, _ = select.select(list(events), [], [], max(0, end - time.monotonic()))
+            for fd in ready:
+                text = decoders[fd].decode(os.read(fd, 65536))
+                for glyph in re.findall("[" + frames + "]", text):
+                    if not events[fd] or glyph != events[fd][-1][1]:
+                        events[fd].append((time.monotonic(), glyph))
+        return events
+
+    observe(0.6)
+    for events in observe(2.8).values():
+        assert len(events) >= 18, ("missing subsecond frames", events)
+        assert set(g for _, g in events) == set(frames), events
+        for (_, previous), (_, current) in zip(events, events[1:]):
+            assert current == frames[(frames.index(previous) + 1) % 10], events
+        gaps = [b[0] - a[0] for a, b in zip(events, events[1:])]
+        assert 0.100 <= statistics.median(gaps) <= 0.150, gaps
+        assert max(gaps) < 0.300, gaps
+        print(f"PTY cycle: {len(events)} frames; spacing min/median/max "
+              f"{min(gaps)*1000:.1f}/{statistics.median(gaps)*1000:.1f}/{max(gaps)*1000:.1f} ms")
+    tm("set-option", "-w", "-t", "test:2", "@agent_status", "idle")
+    sync()
+    observe(0.2)
+    stopped = tm("show-options", "-gqv", "@tmux_spinner_frame")
+    assert not any(observe(0.4).values()), "idle spinner output"
+    assert tm("show-options", "-gqv", "@tmux_spinner_frame") == stopped, "idle timer advanced"
+    tm("detach-client", "-s", "test")
+    for _, client in clients:
+        client.wait(timeout=3)
+    tm("set-option", "-w", "-t", "test:2", "@agent_status", "working")
+    stopped = tm("show-options", "-gqv", "@tmux_spinner_frame")
+    time.sleep(0.3)
+    assert tm("show-options", "-gqv", "@tmux_spinner_frame") == stopped, "detached timer advanced"
+finally:
+    for fd, client in clients:
+        if client.poll() is None:
+            client.terminate()
+            client.wait(timeout=3)
+        os.close(fd)
+PYTEST
 
 echo 'PASS: tmux agent status'
