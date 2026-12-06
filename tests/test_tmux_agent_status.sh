@@ -52,6 +52,33 @@ hook=$(tmux show-options -gqv @agent_status_hook)
 [[ $hook == *'/bin/tmux-bin/tmux-status-windows --sync' ]] || fail "hook: $hook"
 tmux run-shell "$hook" || fail 'hook failed'
 
+# Busy labels reserve the same two columns in row counting and rendering.
+[[ $(bash "$ROOT/bin/tmux-bin/tmux-status-windows" --rows "$session" 62) == 1 ]] || fail 'idle wrapping'
+mark 2 working ''
+row=$(render)
+tmux set-option -t "$session" @tmux_window_row0 "$row"
+frame() { tmux display-message -p -t "$session" '#{E:@tmux_window_row0}'; }
+first=$(frame)
+[[ $first =~ 2:beta\ [⠋⠙⠹⠸]\  ]] || fail "busy spinner: $first"
+[[ $first == *' 1:alpha '* && $first == *' 3:gamma '* ]] || fail "labels: $first"
+# Expand the same cached row after the clock advances: no resync or tool hook.
+sleep 1.1
+[[ $(frame) != "$first" ]] || fail 'cached spinner did not animate'
+[[ $(bash "$ROOT/bin/tmux-bin/tmux-status-windows" --rows "$session" 62) == 2 ]] || fail 'busy wrapping'
+[[ $(bash "$ROOT/bin/tmux-bin/tmux-status-windows" 1 "$session" 62) == *' 3:gamma '* ]] || fail 'busy overflow row'
+# The active window animates too, including when attention is retained.
+mark 1 working 1
+[[ $(render) == *"#[fg=$selected,bg=$active_bg,bold,underscore] 1:alpha #{"* ]] || fail 'active busy attention'
+for state in waiting 'done' stale idle; do
+  mark 1 "$state" ''
+  mark 2 "$state" ''
+  [[ $(render) == "$before" ]] || fail "spinner kept for $state"
+done
+tmux set-option -wu -t test:1 @agent_status
+tmux set-option -wu -t test:2 @agent_status
+[[ $(render) == "$before" ]] || fail 'spinner kept after clear'
+[[ $(tmux show-options -gqv status-interval) == 1 ]] || fail 'animation refresh interval'
+
 # Selecting a window acknowledges its notification, whatever the state, and
 # only there; the detailed state stays.
 mark 2 'done' 1

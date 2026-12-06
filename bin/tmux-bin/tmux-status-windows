@@ -56,8 +56,9 @@ other_width=$((width > 3 ? width - 3 : 1))
 if [[ $requested_row == --rows ]]; then
   row=0
   used=0
-  while IFS= read -r label; do
+  while IFS=$'\t' read -r label working; do
     [[ -n $label ]] || continue
+    [[ $working == 1 ]] && label="$label *"
     length=$((${#label} + 2))
     ((used > 0)) && length=$((length + 1))
     limit=$((row == 0 ? first_width : other_width))
@@ -67,7 +68,7 @@ if [[ $requested_row == --rows ]]; then
       length=$((${#label} + 2))
     fi
     used=$((used + length))
-  done < <(tmux list-windows -t "$session_id" -F '#{window_index}:#{window_name}')
+  done < <(tmux list-windows -t "$session_id" -F '#{window_index}:#{window_name}	#{==:#{@agent_status},working}')
   ((row > 4)) && row=4
   printf '%s\n' "$((row + 1))"
   exit 0
@@ -86,19 +87,23 @@ attention_bg=${attention_bg:-magenta}
 
 row=0
 used=0
-# attention (agent-config's @agent_attention) comes last because read
-# collapses an empty tab-separated field.
-while IFS=$'\t' read -r label active attention; do
+# Keep the clock expansion in the cached rows so status-interval animates them
+# without rerunning the renderer. Every frame occupies one column.
+spinner='#{?#{==:#{e|%:#{T:@tmux_spinner_clock},4},0},⠋,#{?#{==:#{e|%:#{T:@tmux_spinner_clock},4},1},⠙,#{?#{==:#{e|%:#{T:@tmux_spinner_clock},4},2},⠹,⠸}}}'
+# attention comes last because read collapses an empty tab-separated field.
+while IFS=$'\t' read -r label active working attention; do
   [[ -n $label ]] || continue
   entry=" $label "
   length=${#entry}
+  [[ $working == 1 ]] && length=$((length + 2))
+  entry_length=$length
   ((used > 0)) && length=$((length + 1))
   limit=$((row == 0 ? first_width : other_width))
 
   if ((used > 0 && used + length > limit)); then
     row=$((row + 1))
     used=0
-    length=${#entry}
+    length=$entry_length
   fi
   ((row > 4)) && break
 
@@ -116,10 +121,11 @@ while IFS=$'\t' read -r label active attention; do
     elif [[ $attention == 1 ]]; then
       fg=$inactive_fg bg=$attention_bg weight=bold
     fi
+    [[ $working == 1 ]] && entry=" $label $spinner "
     # Attributes persist across styles; end the underline with the entry.
     printf '#[fg=%s,bg=%s,%s]%s#[nounderscore]' "$fg" "$bg" "$weight" "$entry"
   fi
   used=$((used + length))
-done < <(tmux list-windows -t "$session_id" -F '#{window_index}:#{window_name}	#{window_active}	#{@agent_attention}')
+done < <(tmux list-windows -t "$session_id" -F '#{window_index}:#{window_name}	#{window_active}	#{==:#{@agent_status},working}	#{@agent_attention}')
 
 printf '#[default]'
