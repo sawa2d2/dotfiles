@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Convert a supported Mermaid flowchart subset to editable draw.io XML locally."""
+
+import argparse
+import re
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+
+ID = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+ARROW = re.compile(r"<-->|<--|-->|---|-\.->|-\.-|==>")
+
+
+def label(text):
+    text = text.strip()
+    if text.startswith('"'):
+        if len(text) < 2 or not text.endswith('"'):
+            raise ValueError("unterminated quoted label")
+        text = text[1:-1]
+    if '"' in text:
+        raise ValueError('use #quot; or #34; for quotes inside labels')
+    text = re.sub(r"<br\s*/?>", "\n", text, flags=re.I)
+    if re.search(r"<[^>]*>", text):
+        raise ValueError("HTML labels other than <br/> are unsupported")
+
+    def entity(match):
+        value = match[1]
+        if value in {"quot", "amp"}:
+            return {'quot': '"', 'amp': '&'}[value]
+        if not value.isascii() or not value.isdecimal():
+            raise ValueError(f"unsupported Mermaid entity #{value};")
+        number = int(value)
+        if not (number in (9, 10, 13) or 32 <= number <= 0xD7FF or 0xE000 <= number <= 0xFFFD
+                or 0x10000 <= number <= 0x10FFFF):
+            raise ValueError("label contains a character invalid in XML")
+        return chr(number)
+
+    text = re.sub(r"#([^;\s]+);", entity, text)
+    if any(not (ord(char) in (9, 10, 13) or 32 <= ord(char) <= 0xD7FF
+                or 0xE000 <= ord(char) <= 0xFFFD or 0x10000 <= ord(char) <= 0x10FFFF)
+           for char in text):
+        raise ValueError("label contains a character invalid in XML")
+    return text
+
+
+def parse(source):
+    lines = source.splitlines()
+    # Accept exactly one fenced block as emitted by drawio-to-mermaid.
+    nonempty = [i for i, line in enumerate(lines) if line.strip()]
+    if nonempty and lines[nonempty[0]].strip() == '```mermaid':
+        if len(nonempty) < 2 or lines[nonempty[-1]].strip() != '```':
+            raise ValueError("expected a closing Mermaid fence")
+        lines[nonempty[0]] = lines[nonempty[-1]] = ''
+    direction = None
+    nodes, edges = {}, []
+    for line_number, raw in enumerate(lines, 1):
+        line = raw.strip()
+        if not line or line.startswith('%%'):
+            if line.startswith('%%{'):
+                raise ValueError(f"line {line_number}: Mermaid directives are unsupported")
+            continue
+        try:
+            if direction is None:
+                header = re.fullmatch(r"(?:flowchart|graph)\s+(TB|TD|BT|LR|RL);?", line)
+                if not header:
+                    raise ValueError("expected flowchart/graph followed by TB, TD, BT, LR or RL")
+                direction = header[1]
+                continue
+            if line.endswith(';'):
+                line = line[:-1].rstrip()
+            position = 0
+
+            def node():
+                nonlocal position
+                while position < len(line) and line[position].isspace():
+                    position += 1
+                match = ID.match(line, position)
+                if not match:
+                    raise ValueError("expected an ASCII node ID (letter/underscore, then letters/digits/underscores)")
+                ident = match[0]
+                if ident in {'end', 'subgraph', 'style', 'classDef', 'class', 'click', 'linkStyle', 'direction'}:
+                    raise ValueError(f"unsupported statement: {ident}")
+                position = match.end()
+                while position < len(line) and line[position].isspace():
+                    position += 1
+                definition = None
+                if position < len(line) and line[position] in '[({':
+                    opening = line[position]
+                    closing = {'[': ']', '(': ')', '{': '}'}[opening]
+                    position += 1
+                    start, quoted = position, False
+                    while position < len(line):
+                        char = line[position]
+                        if char == '"':
+                            quoted = not quoted
+                        if not quoted and char == closing:
+                            break
+                        if not quoted and char in '[](){}':
+                            raise ValueError("unsupported node shape or unquoted delimiter in label")
+                        position += 1
+                    if position == len(line):
+                        raise ValueError("unterminated node label")
+                    definition = (label(line[start:position]), opening)
+                    position += 1
+                if ident not in nodes:
+                    nodes[ident] = None
+                if definition is not None:
+                    if nodes[ident] is not None and nodes[ident] != definition:
+                        raise ValueError(f"conflicting definitions for node {ident}")
+                    nodes[ident] = definition
+                return ident
+
+            current = node()
+            while line[position:].strip():
+                position += len(line[position:]) - len(line[position:].lstrip())
+                arrow = ARROW.match(line, position)
+                if not arrow:
+                    raise ValueError(f"unsupported syntax near {line[position:]!r}")
+                position = arrow.end()
+                while position < len(line) and line[position].isspace():
+                    position += 1
+                caption = ''
+                if position < len(line) and line[position] == '|':
+                    position += 1
+                    start, quoted = position, False
+                    while position < len(line):
+                        if line[position] == '"':
+                            quoted = not quoted
+                        if line[position] == '|' and not quoted:
+                            break
+                        position += 1
+                    if position == len(line):
+                        raise ValueError("unterminated edge label")
+                    caption = label(line[start:position])
+                    position += 1
+                target = node()
+                edges.append((current, target, arrow[0], caption))
+                current = target
+        except ValueError as error:
+            raise ValueError(f"line {line_number}: {error}") from error
+    if direction is None or not nodes:
+        raise ValueError("expected a flowchart containing at least one node")
+    return direction, nodes, edges
+
+
+def convert(direction, nodes, edges):
+    document = ET.Element('mxfile')
+    diagram = ET.SubElement(document, 'diagram', name='Flowchart', id='flowchart')
+    root = ET.SubElement(ET.SubElement(diagram, 'mxGraphModel'), 'root')
+    ET.SubElement(root, 'mxCell', id='0')
+    ET.SubElement(root, 'mxCell', id='1', parent='0')
+    ids = {ident: f'n{index}' for index, ident in enumerate(nodes, 1)}
+    for index, (ident, definition) in enumerate(nodes.items()):
+        text, shape = definition if definition is not None else (ident, '[')
+        style = 'whiteSpace=wrap;html=0;'
+        style += {'[': 'rounded=0;', '(': 'rounded=1;', '{': 'rhombus;'}[shape]
+        cell = ET.SubElement(root, 'mxCell', id=ids[ident], value=text, style=style, vertex='1', parent='1')
+        rank = len(nodes) - index - 1 if direction in {'BT', 'RL'} else index
+        x, y = (40 + rank * 220, 40) if direction in {'LR', 'RL'} else (40, 40 + rank * 140)
+        ET.SubElement(cell, 'mxGeometry', {'x': str(x), 'y': str(y), 'width': '160', 'height': '80', 'as': 'geometry'})
+    for index, (source, target, arrow, caption) in enumerate(edges, 1):
+        start = 'classic' if arrow.startswith('<') else 'none'
+        end = 'classic' if arrow.endswith('>') else 'none'
+        style = f'edgeStyle=orthogonalEdgeStyle;html=0;startArrow={start};endArrow={end};'
+        if '.' in arrow:
+            style += 'dashed=1;'
+        if arrow == '==>':
+            style += 'strokeWidth=3;'
+        cell = ET.SubElement(root, 'mxCell', id=f'e{index}', value=caption, style=style,
+                             edge='1', parent='1', source=ids[source], target=ids[target])
+        ET.SubElement(cell, 'mxGeometry', {'relative': '1', 'as': 'geometry'})
+    return ET.tostring(document, encoding='unicode')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('input', type=Path, help="Mermaid flowchart file, or - for stdin")
+    args = parser.parse_args()
+    try:
+        source = sys.stdin.read() if str(args.input) == '-' else args.input.read_text(encoding='utf-8')
+        output = convert(*parse(source))
+    except (OSError, UnicodeError, ValueError) as error:
+        print(f'mermaid-to-drawio: {error}', file=sys.stderr)
+        return 1
+    print(output)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

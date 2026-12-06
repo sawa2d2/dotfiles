@@ -154,6 +154,66 @@ Expect six emitted edges, including a Zzzz-to-W_w edge, inferred A-to-XXX
 and B-to-W_w edges (distances 20 and 10), and one unresolved edge leaving W_w.
 Edge labels `first`, `second`, `Loop`, and `Abcde` are preserved.
 
+## Mermaid to draw.io
+
+`bin/mermaid-to-drawio` uses only Python 3's standard library to turn a rough
+Mermaid flowchart from an AI conversation into editable draw.io XML locally:
+
+```bash
+bin/mermaid-to-drawio /tmp/flow.mmd > /tmp/flow.drawio
+cat /tmp/flow.mmd | bin/mermaid-to-drawio - > /tmp/flow.drawio
+```
+
+Open the resulting file in draw.io to move nodes and edit labels and connectors.
+The input file is unchanged. There is no service, model, rendering, or installation
+step. Errors go to stderr with exit status 1 and no partial XML (shell redirection
+still creates or truncates the destination, so choose a new output file).
+
+Supported syntax is deliberately limited:
+
+- Start with `flowchart` or `graph` and `TB`, `TD`, `BT`, `LR`, or `RL`.
+  Raw Mermaid or exactly one fenced `mermaid` block is accepted; surrounding
+  conversation prose is not.
+- Use one statement per line, optionally ending with a semicolon. Blank lines
+  and whole-line `%%` comments are ignored; directives and inline comments fail.
+- Node IDs match `[A-Za-z_][A-Za-z0-9_]*`. Bare `A` uses its ID as its label;
+  `A[Process]`, `A(Rounded)`, and `A{Decision}` define basic shapes. References
+  may precede definitions. Conflicting label/shape redefinitions fail.
+- Labels may be double quoted, including Unicode and syntax punctuation:
+  `A["Read [input] & validate"]`. Use `#quot;`/`#34;` for literal quotes,
+  `#amp;` or decimal entities such as `#38;` for escaped characters, and `<br/>`
+  for line breaks. Other HTML tags and entity names are unsupported. Labels
+  become plain editable text, without rich formatting.
+- Edges support `-->`, `<--`, `<-->`, `---`, `-.->`, `-.-`, and `==>`;
+  arrowheads, dashed lines, and thick arrows are preserved. Add a pipe label
+  with `A -->|yes| B` or `A -->|"yes #124; maybe"| B`. Chains such as
+  `A --> B --> C`, cycles, self-loops, and duplicate edges are retained.
+
+For example:
+
+```mermaid
+flowchart TD
+Start("Start") --> Check{Ready?}
+Check -->|yes| Work["Do work<br/>Review result"]
+Check -.->|no| Start
+Work --> Done(Finish)
+```
+
+Nodes are spaced in first-reference order along the requested direction, with
+edges attached to their actual endpoints. This deterministic layout is only a
+starting point; branching, loops, and long labels may require manual adjustment.
+Subgraphs/containment, multiple statements on one line, other node shapes, new
+Mermaid shape syntax, grouped endpoints (`A & B`), text-between-dashes labels,
+other edge types, styles/classes, interactions, and other diagram types are
+unsupported and produce an error with a line number rather than dropping graph
+structure. Comments are not exported: when feeding `drawio-to-mermaid` output,
+review its unresolved/inference notes first; this command cannot recover edges
+already omitted there.
+
+Run `python3 tests/test_mermaid_to_drawio.py -q` for focused CLI checks, including
+parseable XML and the existing draw.io fixture converted through Mermaid. The
+existing converter checks remain `python3 tests/test_drawio_to_mermaid.py -q`.
+
 ## Prompt timestamps
 
 Bash and Zsh prompts hide timestamps by default. Run `ptime` to toggle a
