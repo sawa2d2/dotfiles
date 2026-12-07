@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-exec tmux source-file "$HOME/.tmux.conf"
+tmux source-file "$HOME/.tmux.conf"
+exec tmux run-shell -b -C '#{@tmux_spinner_tick}'

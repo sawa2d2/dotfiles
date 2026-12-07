@@ -131,7 +131,6 @@ try:
         os.close(slave)
         clients.append((master, client))
     sync()
-    tm("source-file", root + "/home/.tmux.conf")
     # Drain startup/reload redraws before timing steady-state frame changes.
     def observe(seconds):
         events = {fd: [] for fd, _ in clients}
@@ -148,17 +147,52 @@ try:
                         events[fd].append((time.monotonic(), glyph))
         return events
 
-    observe(0.6)
-    for events in observe(2.8).values():
-        assert len(events) >= 18, ("missing subsecond frames", events)
+    def reload():
+        subprocess.run(["bash", root + "/bin/tmux-bin/treload"], check=True)
+
+    def check_cycle(label):
+        observe(0.4)
+        for events in observe(2.0).values():
+            check_events(label, events)
+
+    def check_events(label, events):
+        assert 12 <= len(events) <= 19, ("unexpected frame count", label, len(events))
         assert set(g for _, g in events) == set(frames), events
         for (_, previous), (_, current) in zip(events, events[1:]):
             assert current == frames[(frames.index(previous) + 1) % len(frames)], events
         gaps = [b[0] - a[0] for a, b in zip(events, events[1:])]
         assert 0.100 <= statistics.median(gaps) <= 0.150, gaps
         assert max(gaps) < 0.300, gaps
-        print(f"PTY cycle: {len(events)} frames; spacing min/median/max "
+        print(f"PTY {label}: {len(events)} frames; spacing min/median/max "
               f"{min(gaps)*1000:.1f}/{statistics.median(gaps)*1000:.1f}/{max(gaps)*1000:.1f} ms")
+    check_cycle("config startup")
+    # Let an already-scheduled callback run with recursion disabled, leaving
+    # the old started flag set, as on a server whose spinner has stopped.
+    tick = tm("show-options", "-gqv", "@tmux_spinner_tick")
+    step = tm("show-options", "-gqv", "@tmux_spinner_step")
+    tm("set-option", "-g", "@tmux_spinner_step", "")
+    tm("set-option", "-g", "@tmux_spinner_tick", "")
+    time.sleep(0.4)
+    tm("set-option", "-g", "@tmux_spinner_tick", tick)
+    tm("set-option", "-g", "@tmux_spinner_step", step)
+    observe(0.2)
+    stopped = tm("show-options", "-gqv", "@tmux_spinner_frame")
+    assert not any(observe(0.3).values()), "spinner did not stop for recovery test"
+    assert tm("show-options", "-gqv", "@tmux_spinner_frame") == stopped
+    reload()
+    check_cycle("stopped recovery")
+    for _ in range(5):
+        reload()
+    tm("run-shell", "-b", "-C", "#{@tmux_spinner_tick}")
+    tm("run-shell", "-b", "-C", "#{@tmux_spinner_tick}")
+    check_cycle("repeated reload and start")
+    # Model an old-config callback already captured by run-shell before reload.
+    # It advances once and invokes the current entry point after its delay.
+    tm("run-shell", "-b", "-C", "-d", "0.1",
+       "set-option -gF @tmux_spinner_frame '#{e|%:#{e|+:#{@tmux_spinner_frame},1},4}' ; "
+       "run-shell -b -C -d 0.125 '#{@tmux_spinner_tick}'")
+    reload()
+    check_cycle("old callback during reload")
     tm("set-option", "-w", "-t", "test:2", "@agent_status", "idle")
     sync()
     observe(0.2)
