@@ -59,10 +59,10 @@ row=$(render)
 tmux set-option -t "$session" @tmux_window_row0 "$row"
 frame() { tmux display-message -p -t "$session" '#{E:@tmux_window_row0}'; }
 first=$(frame)
-[[ $first =~ 2:beta\ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\  ]] || fail "busy spinner: $first"
+[[ $first == *'2:beta | '* ]] || fail "busy spinner: $first"
 [[ $first == *' 1:alpha '* && $first == *' 3:gamma '* ]] || fail "labels: $first"
 # Advancing the shared frame changes the cached row without rerendering.
-frames=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+frames=('|' '/' '-' '\')
 for index in "${!frames[@]}"; do
   tmux set-option -g @tmux_spinner_frame "$index"
   [[ $(frame) == *"2:beta ${frames[$index]} "* ]] || fail "cycle frame $index"
@@ -111,14 +111,7 @@ import termios
 import time
 
 root = sys.argv[1]
-frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-# Unicode braille bits: left column 1,2,3; right column 4,5,6.
-# The trail turns clockwise around all six positions, including the wrap.
-dots = [(1, 2, 4), (1, 4, 5), (1, 4, 5, 6), (4, 5, 6),
-        (3, 4, 5, 6), (3, 5, 6), (2, 3, 6), (1, 2, 3, 6),
-        (1, 2, 3), (1, 2, 3, 4)]
-assert [ord(g) - 0x2800 for g in frames] == [
-    sum(1 << (d - 1) for d in positions) for positions in dots]
+frames = "|/-\\"
 
 def tm(*args):
     return subprocess.check_output(["tmux", *args], text=True).strip()
@@ -148,7 +141,9 @@ try:
             ready, _, _ = select.select(list(events), [], [], max(0, end - time.monotonic()))
             for fd in ready:
                 text = decoders[fd].decode(os.read(fd, 65536))
-                for glyph in re.findall("[" + frames + "]", text):
+                text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+                # Match the busy label to exclude slashes in dates and pane paths.
+                for glyph in re.findall("2:beta ([" + re.escape(frames) + "]) ", text):
                     if not events[fd] or glyph != events[fd][-1][1]:
                         events[fd].append((time.monotonic(), glyph))
         return events
@@ -158,7 +153,7 @@ try:
         assert len(events) >= 18, ("missing subsecond frames", events)
         assert set(g for _, g in events) == set(frames), events
         for (_, previous), (_, current) in zip(events, events[1:]):
-            assert current == frames[(frames.index(previous) + 1) % 10], events
+            assert current == frames[(frames.index(previous) + 1) % len(frames)], events
         gaps = [b[0] - a[0] for a, b in zip(events, events[1:])]
         assert 0.100 <= statistics.median(gaps) <= 0.150, gaps
         assert max(gaps) < 0.300, gaps
