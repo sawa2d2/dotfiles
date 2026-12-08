@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Browse and answer Action Required through the supported public API."""
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import tempfile
+
+
+def label(item):
+    return {'merge': 'Merge', 'manual': 'Manual', 'permission': 'Permit',
+            'decision': 'Decide', 'verification': 'Verify'}[item['category']]
+
+
+def detail(item):
+    lines = [f"[{label(item)}] {item['title']}", item['request'],
+             f"Owner: {item['owner']}"]
+    for key in ('delivery', 'response'):
+        if item.get(key):
+            lines.append(f'{key.capitalize()}: {item[key]}')
+    lines.extend('Choice: ' + choice for choice in item.get('candidates') or [])
+    if item.get('reply'):
+        lines.append('Registered reply:\n' + item['reply']['content'])
+    return '\n'.join(lines)
+
+
+def api(request, command='action-web'):
+    # Match the former picker and the status badge, not the active pane's cwd.
+    workspace = (Path.home() / 'cockpit-workspace').resolve()
+    args = [str(Path.home() / '.local/bin/agent-task'), command]
+    if command == 'action-web':
+        args += ['--workspace', str(workspace)]
+    result = subprocess.run(
+        args,
+        input=json.dumps(request) + '\n', text=True, capture_output=True)
+    if result.returncode:
+        return None, result.stderr + result.stdout
+    return json.loads(result.stdout), result.stderr
+
+
+def select(entries, header, navigation=False):
+    foreground, selection_foreground, accent = subprocess.check_output(
+        ['tmux', 'display-message', '-p', '#{@color_white} #{@color_fg} #{@color_accent}'],
+        text=True).split()
+    with tempfile.TemporaryDirectory(prefix='tmux-actions-') as directory:
+        rows = []
+        for index, (title, body) in enumerate(entries):
+            (Path(directory) / str(index)).write_text(body)
+            rows.append(f"{index}\t{' '.join(title.split())}")
+        # Ignore user defaults so only explicit UI choices can send replies.
+        keys = ['--expect=enter,space'] if navigation else []
+        viewer = subprocess.run([
+            'fzf', '--disabled', '--layout=reverse', '--no-sort', '--no-multi', '--delimiter=\t',
+            '--with-nth=2..', '--header=' + header,
+            f'--color=dark,bg:-1,fg:{foreground},preview-bg:-1,'
+            f'preview-fg:{foreground},fg+:{selection_foreground},bg+:{accent},header:{foreground},border:{foreground}',
+            '--preview', 'cat ' + shlex.quote(directory) + '/{1}', '--preview-window=right,55%,wrap',
+            '--bind=change:clear-query,j:down,k:up,q:abort,double-click:ignore', *keys,
+        ], input='\n'.join(rows) + '\n', text=True, stdout=subprocess.PIPE,
+            env=dict(os.environ, FZF_DEFAULT_OPTS='', FZF_DEFAULT_OPTS_FILE=''))
+    if viewer.returncode in (1, 130):
+        return None
+    if viewer.returncode:
+        raise RuntimeError(f'fzf exited {viewer.returncode}')
+    if navigation:
+        key, row = viewer.stdout.split('\n', 1)
+        return key, int(row.split('\t', 1)[0])
+    return int(viewer.stdout.split('\t', 1)[0])
+
+
+def response(item):
+    category = item['category']
+    if category in ('merge', 'permission'):
+        if not item.get('reply'):
+            select([('No registered reply', 'Send is unavailable: this request has no registered reply.')], 'q: back')
+            return None
+        choices = [('Send registered reply', dict(choice='registered'))]
+    elif category == 'decision':
+        choices = [(answer, dict(choice='candidate', answer=answer)) for answer in item.get('candidates') or []]
+        choices.append(('Other (type an answer)', dict(choice='other')))
+    elif category == 'verification':
+        choices = [('It worked', dict(choice='verify-worked')), ('I will do it now', dict(choice='verify-defer')),
+                   ('Other (type an answer)', dict(choice='other'))]
+    else:
+        choices = [('Done', dict(choice='manual-done')), ('No longer needed', dict(choice='manual-unneeded'))]
+    selected = select([(title, detail(item)) for title, _ in choices], 'Choose response; Enter: send, q: cancel')
+    if selected is None:
+        return None
+    payload = choices[selected][1]
+    if payload['choice'] == 'other':
+        try:
+            answer = input('Answer (Ctrl-C cancels): ').strip()
+        except (EOFError, KeyboardInterrupt):
+            return None
+        if not answer:
+            return None
+        payload['answer'] = answer
+    return dict(op='submit', id=item['id'], revision=item['revision'], **payload)
+
+
+def main():
+    while True:
+        result, diagnostics = api(dict(op='list'))
+        if diagnostics:
+            select([('CLI diagnostics', diagnostics)], 'q: close')
+            if result is None:
+                return 1
+        items = result['items']
+        if not items:
+            select([('No current Action Required entries.', 'No current Action Required entries.')], 'q: close')
+            return 0
+        state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
+        origins = os.environ.get('AGENT_CONFIG_OCP_ORIGINS') or str(
+            state / (os.environ.get('NVIM_APPNAME') or 'nvim') / 'agent-config/cockpit/origins')
+        routes, route_error = api(dict(op='list', directory=origins,
+                                      workspace=str((Path.home() / 'cockpit-workspace').resolve())), 'action')
+        if route_error:
+            select([('Worker navigation diagnostics', route_error)], 'q: back')
+        entries = [(f"[{label(item)}] {item['owner']} | {item['title']}", detail(item)) for item in items]
+        selected = select(entries, 'Action Required; j/k: move, Enter: respond, Space: worker, q: close', navigation=True)
+        if selected is None:
+            return 0
+        key, index = selected
+        if key == 'space':
+            matches = [route for route in routes or [] if route['id'] == items[index]['id']]
+            if routes is None or route_error:
+                error = route_error
+            elif len(matches) != 1:
+                error = 'Action disappeared or ID is ambiguous; reopen the list.'
+            elif not matches[0].get('worker'):
+                error = 'No associated worker for this action.'
+            else:
+                route = matches[0]
+                result, error = api(dict(op='jump', origin=route['origin'], id=route['id'],
+                                         worker=route['worker']), 'action')
+                if result is not None and not error:
+                    return 0
+            select([('Cannot open worker', error)], 'q: back')
+            continue
+        request = response(items[index])
+        if request is None:
+            continue
+        result, diagnostics = api(request)
+        if diagnostics:
+            select([('Submission failed' if result is None else 'CLI diagnostics', diagnostics)], 'q: back')
+        if result is not None:
+            return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

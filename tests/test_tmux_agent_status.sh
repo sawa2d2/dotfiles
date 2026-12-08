@@ -14,19 +14,42 @@ fail() {
 # that loads the real configuration through the installed symlink.
 mkdir -p "$TMP/bin" "$TMP/.local/bin"
 printf '#!/bin/sh\nexec %s -S %s "$@"\n' "$(command -v tmux)" "$SOCKET" > "$TMP/bin/tmux"
+mkdir -p "$TMP/cockpit-workspace" "$TMP/origins"
+export AGENT_CONFIG_OCP_ORIGINS="$TMP/origins" XDG_STATE_HOME="$TMP/state"
 cat > "$TMP/bin/agent-task" <<'FIXTURE'
 #!/bin/sh
-if [ "$#" -eq 1 ] && [ "$1" = actions ]; then
-  printf '%s\n' "$*" >> "$HOME/action-invocations"
-  printf 'ACTION POPUP FIXTURE\n'
-  exec sleep 120
+if [ "$1" = action ]; then
+  if [ -n "${TMUX_ACTION_TEST_CLI:-}" ]; then exec "$TMUX_ACTION_TEST_CLI" "$@"; fi
+  cat >/dev/null
+  echo '[{"id":"first"},{"id":"second"}]'
+  exit 0
 fi
-exit 2
+[ "$1" = action-web ] && [ "$2" = --workspace ] && [ "$3" = "$HOME/cockpit-workspace" ] || exit 2
+request=$(cat)
+case "$request" in
+  *'"op": "submit"'*)
+    printf '%s\n' "$request" >> "$HOME/submissions"
+    if [ -f "$HOME/reject-submit" ]; then
+      echo '{"error":"Action changed; refresh", "code":"stale"}'; exit 1
+    fi
+    echo '{"ok":true}'
+    exit 0 ;;
+esac
+[ "$request" = '{"op": "list"}' ] || exit 2
+if [ -n "${TMUX_ACTION_TEST_CLI:-}" ]; then
+  printf '%s\n' '{"op":"list"}' | "$TMUX_ACTION_TEST_CLI" "$@"
+else
+  case "$(cat "$HOME/action-count")" in
+    error) echo 'actual CLI failure fixture' >&2; exit 1 ;;
+    0) echo '{"items":[]}' ;;
+    *) echo '{"items":[{"id":"first","revision":"snapshot-1","category":"decision","candidates":["Keep","Change"],"title":"ACTION POPUP FIXTURE","request":"Read the current request","owner":"Test"},{"id":"second","revision":"snapshot-2","category":"permission","reply":{"content":"Literal permitted reply"},"title":"SECOND ENTRY","request":"Second request detail","owner":"Test"},{"id":"third","revision":"snapshot-3","category":"merge","title":"MERGE ENTRY","request":"Merge detail","owner":"Test"},{"id":"fourth","revision":"snapshot-4","category":"manual","title":"MANUAL ENTRY","request":"Manual detail","owner":"Test"},{"id":"fifth","revision":"snapshot-5","category":"verification","title":"VERIFY ENTRY","request":"Verify detail","owner":"Test"}]}' ;;
+  esac
+fi
 FIXTURE
 # The installed status command must work without its directory on tmux's PATH.
 cat > "$TMP/.local/bin/agent-task" <<'FIXTURE'
 #!/bin/sh
-if [ "$#" -eq 1 ] && [ "$1" = actions ]; then
+if [ "$1" = action-web ] || [ "$1" = action ]; then
   exec "$HOME/bin/agent-task" "$@"
 fi
 [ "$#" -eq 1 ] && [ "$1" = actions-status ] || exit 2
@@ -42,7 +65,7 @@ chmod +x "$TMP/bin/tmux" "$TMP/bin/agent-task" "$TMP/.local/bin/agent-task"
 export PATH="$TMP/bin:$PATH" HOME="$TMP"
 [[ :$PATH: != *":$HOME/.local/bin:"* ]] || fail 'installed fixture directory is on PATH'
 unset TMUX
-ln -s "$ROOT/home/.tmux.conf" "$TMP/.tmux.conf"
+ln -s "${TMUX_ACTION_TEST_CONFIG:-$ROOT/home/.tmux.conf}" "$TMP/.tmux.conf"
 # Supply a private palette even in a fresh checkout without generated files.
 THEME_VARIANT=teal
 source "$ROOT/theme/colors.sh"
@@ -54,6 +77,7 @@ printf 'source-file "%s"\n' "$TMP/.tmux.conf" >> "$TMP/test.conf"
 tmux -f "$TMP/test.conf" new-session -d -s test -x 120 -y 20 -n alpha
 tmux new-window -d -t test: -n beta
 tmux new-window -d -t test: -n gamma
+if [ "${TMUX_ACTION_POPUP_ONLY:-0}" != 1 ]; then
 session=$(tmux display-message -p -t test '#{session_id}')
 mark() { tmux set-option -w -t "test:$1" @agent_status "$2" \; set-option -w -t "test:$1" @agent_attention "$3"; }
 status_of() { tmux show-options -wqv -t "test:$1" @agent_status; }
@@ -249,6 +273,8 @@ finally:
         os.close(fd)
 PYTEST
 
+fi
+
 # A nested real tmux client is rendered by the outer pane's terminal emulator.
 # Capture only its first screen row: pane output/history cannot satisfy checks.
 python3 - <<'PYTEST'
@@ -266,7 +292,7 @@ def tm(*args):
 
 count = Path(os.environ["HOME"]) / "action-count"
 tm("set-option", "-g", "default-terminal", "xterm-256color")
-for width in (80, 120):
+for width in ((120,) if os.environ.get("TMUX_ACTION_POPUP_ONLY") == "1" else (80, 120)):
     count.write_text("1\n")
     tm("new-session", "-d", "-s", "dense", "-x", str(width), "-y", "24",
        "-n", "w001", "printf '● 999999 pane history decoy\n'; exec sleep 120")
@@ -276,7 +302,7 @@ for width in (80, 120):
     tm("new-session", "-d", "-s", "screen", "-x", str(width), "-y", "24",
        "env -u TMUX tmux attach-session -t dense")
     try:
-        for value in ("2", "12345", "0", "error"):
+        for value in (() if os.environ.get("TMUX_ACTION_POPUP_ONLY") == "1" else ("2", "12345", "0", "error")):
             count.write_text(value + "\n")
             time.sleep(2.2)
             row = tm("capture-pane", "-p", "-t", "screen:1.1").splitlines()[0]
@@ -353,18 +379,231 @@ for width in (80, 120):
             bindings = [shlex.split(line) for line in tm("list-keys", "-T", "prefix").splitlines()]
             binding = next(parts[4:] for parts in bindings if parts[3] == "a")
             binding[-1] = binding[-1].replace(r"\$", "$")
-            assert binding == ["display-popup", "-E", "-h", "80%", "-w", "90%", '"$HOME/.local/bin/agent-task" actions'], binding
-            tm("send-keys", "-t", "screen:1.1", "C-t", "a")
-            time.sleep(0.5)
-            assert "ACTION POPUP FIXTURE" in tm("capture-pane", "-p", "-t", "screen:1.1"), "popup did not open"
-            tm("send-keys", "-t", "screen:1.1", "C-c")
-            time.sleep(0.5)
-            assert "ACTION POPUP FIXTURE" not in tm("capture-pane", "-p", "-t", "screen:1.1"), "popup did not close"
-            assert (count.parent / "action-invocations").read_text() == "actions\n", "unexpected popup invocation"
-            print("PASS: Prefix+a opens public agent-task actions popup; Ctrl-C closes")
+            real_cli = os.environ.get("TMUX_ACTION_TEST_CLI")
+            if real_cli:
+                # Retain the actual removed command as a negative control.
+                old = subprocess.run([real_cli, "actions"], capture_output=True, text=True)
+                assert old.returncode == 1 and "Usage:" in old.stdout + old.stderr, old
+                tm("bind-key", "a", "display-popup", "-E", real_cli + " actions")
+                tm("send-keys", "-t", "screen:1.1", "C-t", "a")
+                time.sleep(1)
+                assert "┌" not in tm("capture-pane", "-p", "-t", "screen:1.1"), "old popup stayed open"
+                tm("bind-key", "a", *binding)
+                print("PASS: installed CLI rejects old actions command (exit 1); old popup disappears")
+            for value, expected in (("1", "ACTION POPUP FIXTURE"), ("0", "No current Action Required entries."),
+                                    ("error", "unavailable" if real_cli else "actual CLI failure fixture")):
+                count.write_text(value + "\n")
+                if real_cli:
+                    import json
+                    origins = Path(os.environ["AGENT_CONFIG_OCP_ORIGINS"])
+                    origin = origins / "test.json"
+                    origin.write_text(json.dumps(dict(workspace=str(count.parent / "cockpit-workspace"), adapter="codex", session="test")))
+                    Path(str(origin) + ".display").write_text(json.dumps(dict(name="Planner fixture")))
+                    folder = Path(str(origin) + ".actions")
+                    folder.mkdir(exist_ok=True)
+                    entry = folder / "test.json"
+                    if value == "1":
+                        entry.write_text(json.dumps(dict(id="1" * 32, origin=str(origin), status="open", category="decision",
+                            title="ACTION POPUP FIXTURE", request="Read the current request", candidates=["Keep", "Change"])))
+                        second = folder / "zsecond.json"
+                        second.write_text(json.dumps(dict(id="4" * 32, origin=str(origin), status="open", category="permission",
+                            title="SECOND ENTRY", request="Second request detail")))
+                        # Sent requests and other workspaces must not leak into this view.
+                        (folder / "sent.json").write_text(json.dumps(dict(id="2" * 32, origin=str(origin), status="open",
+                            category="decision", title="HIDDEN SENT", request="hidden", delivery="sent")))
+                        other = origins / "other.json"
+                        other.write_text(json.dumps(dict(workspace=str(count.parent), adapter="codex", session="other")))
+                        other_folder = Path(str(other) + ".actions")
+                        other_folder.mkdir(exist_ok=True)
+                        (other_folder / "test.json").write_text(json.dumps(dict(id="3" * 32, origin=str(other), status="open",
+                            category="decision", title="HIDDEN WORKSPACE", request="hidden")))
+                    elif value == "0":
+                        entry.unlink()
+                        second.unlink()
+                    else:
+                        origin.write_text("invalid json")
+                tm("send-keys", "-t", "screen:1.1", "C-t", "a")
+                time.sleep(1)
+                screen = tm("capture-pane", "-p", "-t", "screen:1.1")
+                assert expected in screen, (expected, screen)
+                assert "HIDDEN" not in screen, screen
+                if value == "1":
+                    assert "[Permit]" in screen, screen
+                    if not real_cli:
+                        assert '[Decide] Test | ACTION POPUP FIXTURE' in screen, screen
+                        for category in ('Merge', 'Manual', 'Permit', 'Decide', 'Verify'):
+                            assert '[' + category + ']' in screen, (category, screen)
+                    if os.environ.get("TMUX_ACTION_TEST_NAMES"):
+                        assert "Planner fixture" in screen, screen
+                    assert "Read the current request" in screen, screen
+                    assert "Second request detail" not in screen, "details are not selection-specific"
+                    tm("send-keys", "-t", "screen:1.1", "j")
+                    time.sleep(0.3)
+                    assert "Second request detail" in tm("capture-pane", "-p", "-t", "screen:1.1"), "selection did not update preview"
+                    tm("send-keys", "-t", "screen:1.1", "k")
+                    time.sleep(0.3)
+                    assert "Read the current request" in tm("capture-pane", "-p", "-t", "screen:1.1"), "k did not restore first preview"
+                    tm("send-keys", "-t", "screen:1.1", "z", "j")
+                    time.sleep(0.3)
+                    assert "Second request detail" in tm("capture-pane", "-p", "-t", "screen:1.1"), "typing filtered the selection list"
+
+                time.sleep(0.4)
+                visible = "Second request detail" if value == "1" else expected
+                assert visible in tm("capture-pane", "-p", "-t", "screen:1.1"), "popup closed before reading"
+                tm("send-keys", "-t", "screen:1.1", "q")
+                time.sleep(0.3)
+                assert visible not in tm("capture-pane", "-p", "-t", "screen:1.1"), "q did not close popup"
+                print(f"PASS: Prefix+a stays readable for {value}; q closes ({expected})")
+
+            if not real_cli:
+                import json
+                count.write_text("1\n")
+                submissions = count.parent / "submissions"
+                tm("send-keys", "-t", "screen:1.1", "C-t", "a")
+                time.sleep(0.5)
+                tm("send-keys", "-t", "screen:1.1", "Space")
+                time.sleep(0.5)
+                assert "No associated worker" in tm("capture-pane", "-p", "-t", "screen:1.1")
+                assert not submissions.exists(), "Space sent a response"
+                tm("send-keys", "-t", "screen:1.1", "q")
+                time.sleep(0.4)
+                tm("send-keys", "-t", "screen:1.1", "q")
+                time.sleep(0.3)
+                tm("send-keys", "-t", "screen:1.1", "C-t", "a")
+                time.sleep(0.5)
+                tm("send-keys", "-t", "screen:1.1", "Enter")
+                time.sleep(0.4)
+                assert "Choose response" in tm("capture-pane", "-p", "-t", "screen:1.1")
+                tm("send-keys", "-t", "screen:1.1", "q")
+                time.sleep(0.3)
+                assert not submissions.exists(), "cancel sent a response"
+                tm("send-keys", "-t", "screen:1.1", "Enter")
+                time.sleep(0.3)
+                tm("send-keys", "-t", "screen:1.1", "Enter")
+                time.sleep(0.4)
+                sent = [json.loads(line) for line in submissions.read_text().splitlines()]
+                assert sent == [dict(op="submit", id="first", revision="snapshot-1", choice="candidate", answer="Keep")], sent
+                assert "ACTION POPUP FIXTURE" not in tm("capture-pane", "-p", "-t", "screen:1.1"), "successful response left popup open"
+                tm("send-keys", "-t", "screen:1.1", "C-t", "a")
+                time.sleep(0.5)
+                tm("send-keys", "-t", "screen:1.1", "j", "Enter")
+                time.sleep(0.3)
+                assert "Literal permitted reply" in tm("capture-pane", "-p", "-t", "screen:1.1")
+                tm("send-keys", "-t", "screen:1.1", "Enter")
+                time.sleep(0.4)
+                sent = [json.loads(line) for line in submissions.read_text().splitlines()]
+                assert sent[-1] == dict(op="submit", id="second", revision="snapshot-2", choice="registered"), sent
+                assert "SECOND ENTRY" not in tm("capture-pane", "-p", "-t", "screen:1.1"), "registered response left popup open"
+                tm("send-keys", "-t", "screen:1.1", "C-t", "a")
+                time.sleep(0.5)
+                (count.parent / "reject-submit").touch()
+                tm("send-keys", "-t", "screen:1.1", "Enter")
+                time.sleep(0.3)
+                tm("send-keys", "-t", "screen:1.1", "Enter")
+                time.sleep(0.4)
+                assert "Action changed; refresh" in tm("capture-pane", "-p", "-t", "screen:1.1"), "submission failure hidden"
+                tm("send-keys", "-t", "screen:1.1", "q")
+                time.sleep(0.3)
+                tm("send-keys", "-t", "screen:1.1", "q")
+                print("PASS: Enter chooses response; cancel sends nothing; exact candidate/registered submits; stale error stays visible")
+
     finally:
         tm("kill-session", "-t", "screen")
         tm("kill-session", "-t", "dense")
 PYTEST
+
+# Exercise the actual public CLI and worker transport, not a mocked submission.
+if [ -n "${TMUX_ACTION_TEST_CLI:-}" ]; then
+ROOT="$ROOT" python3 - <<'PYTEST'
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import time
+
+cli = Path(os.environ['TMUX_ACTION_TEST_CLI']).resolve()
+sys.path.insert(0, str(cli.parents[1] / 'tests'))
+from test_worker_owned_delegation import WorkerOwned
+
+case = WorkerOwned()
+try:
+    # Keep fixture server startup independent of the outer test configuration.
+    outer_home = Path(os.environ['HOME'])
+    os.environ['PATH'] = os.pathsep.join(part for part in os.environ['PATH'].split(os.pathsep) if part != str(outer_home / 'bin'))
+    clean_home = outer_home / 'worker-fixture-home'
+    clean_home.mkdir()
+    os.environ['HOME'] = str(clean_home)
+    case.setUp()
+    home = case.base / 'home'
+    (home / '.local/bin').mkdir(parents=True)
+    (home / '.local/bin/agent-task').symlink_to(cli)
+    (home / 'cockpit-workspace').symlink_to(case.base)
+    case.env.update(HOME=str(home), AGENT_CONFIG_OCP_ORIGINS=str(case.origin.parent))
+    item = case.action(dict(op='set', worker=case.identity, category='decision',
+                           title='REAL WORKER REQUEST', request='Choose the literal response', candidates=['Exact selected answer']))
+    for key in ('HOME', 'XDG_STATE_HOME', 'AGENT_CONFIG_OCP_ORIGINS'):
+        case.tmux('set-environment', '-g', key, case.env[key])
+    case.tmux('set-option', '-g', 'default-terminal', 'xterm-256color')
+    case.tmux('set-option', '-g', 'prefix', 'C-t')
+    for name, color in [('white', '#f4f4f4'), ('fg', '#222222'), ('accent', '#1bafb5')]:
+        case.tmux('set-option', '-g', '@color_' + name, color)
+    case.tmux('set-option', '-g', '@dotfiles_root', os.environ['ROOT'])
+    binding = next(line for line in (Path(os.environ['ROOT'])/'home/.tmux.conf').read_text().splitlines() if line.startswith('bind-key a '))
+    subprocess.run(['tmux', '-S', case.socket, 'source-file', '-'], input=binding+'\n', text=True, check=True)
+    decoy = case.tmux('split-window', '-d', '-t', case.pane, '-P', '-F', '#{pane_id}', 'sleep 120')
+    case.tmux('select-pane', '-t', decoy)
+    case.tmux('new-session', '-d', '-s', 'ui', '-x', '160', '-y', '30', 'sleep 120')
+    screen_pane = case.tmux('new-session', '-d', '-s', 'screen', '-P', '-F', '#{pane_id}', '-x', '160', '-y', '30',
+              shlex.join(['env', '-u', 'TMUX', 'tmux', '-S', case.socket, 'attach-session', '-t', 'ui']))
+    def screen():
+        return case.tmux('capture-pane', '-p', '-t', screen_pane)
+    def keys(*values):
+        case.tmux('send-keys', '-t', screen_pane, *values)
+    time.sleep(.4)
+    keys('C-t', 'a')
+    case.wait(lambda: 'REAL WORKER REQUEST' in screen())
+    if os.environ.get('TMUX_ACTION_TEST_NAMES'):
+        assert 'feat/worker' in screen(), screen()
+    case.tmux('set-option', '-p', '-t', case.pane, '@codex_delegate_task', 'different')
+    keys('Space')
+    case.wait(lambda: 'Cannot open worker' in screen())
+    assert 'ui' in case.tmux('list-clients', '-F', '#{session_name}'), 'stale pane changed focus'
+    assert case.received() == 0, 'stale navigation sent reply'
+    case.tmux('set-option', '-p', '-t', case.pane, '@codex_delegate_task', case.identity)
+    keys('q')
+    case.wait(lambda: 'Space: worker' in screen())
+    print('PASS: stale worker pane rejected visibly without changing focus or sending')
+    keys('Space')
+    case.wait(lambda: case.tmux('display-message', '-p', '-t', 'isolated', '#{pane_id}') == case.pane
+              and 'isolated' in case.tmux('list-clients', '-F', '#{session_name}'))
+    assert case.received() == 0, 'Space sent a reply'
+    assert case.action(dict(op='list'))[0]['status'] == 'open', 'Space resolved action'
+    case.tmux('switch-client', '-t', 'ui')
+    keys('C-t', 'a')
+    case.wait(lambda: 'REAL WORKER REQUEST' in screen())
+    print('PASS: Space focuses exact worker pane without sending or resolving')
+    keys('Enter')
+    case.wait(lambda: 'Choose response' in screen())
+    assert case.received() == 0, 'opening response choices sent to worker'
+    keys('Enter')
+    try:
+        case.wait(lambda: case.received() == 1)
+    except AssertionError:
+        raise AssertionError(screen())
+    received = (case.base/'received').read_text()
+    assert 'Exact selected answer' in received, received
+    case.wait(lambda: 'REAL WORKER REQUEST' not in screen() and 'Choose response' not in screen())
+    keys('C-t', 'a')
+    case.wait(lambda: 'No current Action Required entries.' in screen())
+    keys('Enter')
+    time.sleep(.3)
+    assert case.received() == 1, 'empty-state Enter duplicated send'
+    print('PASS: prefix+a -> fzf Enter -> public CLI submit -> exact isolated dummy worker received selected answer once, without Neovim')
+finally:
+    case.doCleanups()
+PYTEST
+fi
 
 echo 'PASS: tmux agent status'
