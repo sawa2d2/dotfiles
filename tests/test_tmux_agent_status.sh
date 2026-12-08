@@ -27,6 +27,9 @@ fi
 [ "$1" = action-web ] && [ "$2" = --workspace ] && [ "$3" = "$HOME/cockpit-workspace" ] || exit 2
 request=$(cat)
 case "$request" in
+  *'"op": "cleanup"'*)
+    printf '%s\n' "$request" >> "$HOME/cleanups"
+    echo '{"error":"Expected list or submit", "code":"invalid"}'; exit 1 ;;
   *'"op": "submit"'*)
     printf '%s\n' "$request" >> "$HOME/submissions"
     if [ -f "$HOME/reject-submit" ]; then
@@ -461,6 +464,24 @@ for width in ((120,) if os.environ.get("TMUX_ACTION_POPUP_ONLY") == "1" else (80
                 submissions = count.parent / "submissions"
                 tm("send-keys", "-t", "screen:1.1", "C-t", "a")
                 time.sleep(0.5)
+                tm("send-keys", "-t", "screen:1.1", "x")
+                time.sleep(0.3)
+                assert 'Free-form result' in tm('capture-pane', '-p', '-t', 'screen:1.1')
+                tm("send-keys", "-t", "screen:1.1", "Enter")
+                time.sleep(0.3)
+                assert not (count.parent / 'cleanups').exists(), 'default Cancel called cleanup API'
+                tm("send-keys", "-t", "screen:1.1", "x")
+                time.sleep(0.3)
+                tm("send-keys", "-t", "screen:1.1", "j", "Enter")
+                time.sleep(0.3)
+                assert 'Expected list or submit' in tm('capture-pane', '-p', '-t', 'screen:1.1')
+                cleaned = [json.loads(line) for line in (count.parent / 'cleanups').read_text().splitlines()]
+                assert cleaned == [dict(op='cleanup', id='first', revision='snapshot-1', choice='withdraw')], cleaned
+                tm("send-keys", "-t", "screen:1.1", "q")
+                time.sleep(0.3)
+                refreshed = tm('capture-pane', '-p', '-t', 'screen:1.1')
+                assert 'ACTION POPUP FIXTURE' in refreshed and 'SECOND ENTRY' in refreshed, refreshed
+                print('PASS: older API cleanup error displayed; rows refreshed; normal Space/Enter remain usable')
                 tm("send-keys", "-t", "screen:1.1", "Space")
                 time.sleep(0.5)
                 assert "No associated worker" in tm("capture-pane", "-p", "-t", "screen:1.1")
@@ -566,6 +587,30 @@ try:
     case.wait(lambda: 'REAL WORKER REQUEST' in screen())
     if os.environ.get('TMUX_ACTION_TEST_NAMES'):
         assert 'feat/worker' in screen(), screen()
+    before_cleanup = case.action(dict(op='list'))
+    keys('x')
+    try:
+        case.wait(lambda: 'Free-form result' in screen() and 'Cancel' in screen())
+    except AssertionError:
+        raise AssertionError('x did not open cleanup choices: ' + screen())
+    keys('Enter')
+    case.wait(lambda: 'Space: worker' in screen())
+    assert case.action(dict(op='list')) == before_cleanup, 'default Cancel changed action records'
+    assert case.received() == 0, 'cleanup Cancel sent a reply'
+    print('PASS: x opens cleanup menu; default Cancel writes nothing and sends nothing')
+    keys('x')
+    case.wait(lambda: 'Free-form result' in screen())
+    keys('q')
+    case.wait(lambda: 'Space: worker' in screen())
+    keys('x')
+    case.wait(lambda: 'Free-form result' in screen())
+    keys('j', 'j', 'j', 'Enter')
+    case.wait(lambda: 'Result (Ctrl-C cancels):' in screen())
+    keys('Space', 'Enter')
+    case.wait(lambda: 'Space: worker' in screen())
+    assert case.action(dict(op='list')) == before_cleanup, 'q or blank result changed action records'
+    assert case.received() == 0, 'q or blank result sent a reply'
+    print('PASS: cleanup q and blank free-form result preserve records and send nothing')
     case.tmux('set-option', '-p', '-t', case.pane, '@codex_delegate_task', 'different')
     keys('Space')
     case.wait(lambda: 'Cannot open worker' in screen())
@@ -584,6 +629,62 @@ try:
     keys('C-t', 'a')
     case.wait(lambda: 'REAL WORKER REQUEST' in screen())
     print('PASS: Space focuses exact worker pane without sending or resolving')
+    keys('q')
+    case.wait(lambda: 'REAL WORKER REQUEST' not in screen())
+    original_path = Path(str(case.origin) + '.actions') / (item['id'] + '.json')
+    original_bytes = original_path.read_bytes()
+    def web_rows():
+        result = subprocess.run([str(cli), 'action-web', '--workspace', str(case.base)],
+                                input=json.dumps(dict(op='list')), env=case.env, text=True, capture_output=True)
+        assert result.returncode == 0, result.stdout + result.stderr
+        return json.loads(result.stdout)['items']
+    for choice, moves in [('withdraw', 1), ('done', 2), ('result', 3)]:
+        target = case.action(dict(op='set', worker=case.identity, category='manual',
+                                 title='CLEANUP TARGET ' + choice, request='Record isolated cleanup only'))
+        rows = web_rows()
+        row = next(row for row in rows if row['id'] == target['id'])
+        keys('C-t', 'a')
+        case.wait(lambda: 'CLEANUP TARGET ' + choice in screen())
+        keys(*(['j'] * rows.index(row)), 'x')
+        case.wait(lambda: 'Free-form result' in screen())
+        assert 'Record isolated cleanup only' in screen(), screen()
+        target_path = Path(str(case.origin) + '.actions') / (target['id'] + '.json')
+        if choice == 'withdraw':
+            # Change the selected record while its confirmation is open.
+            target = case.action(dict(op='set', id=target['id'], worker=case.identity, category='manual',
+                                     title=target['title'], request='Changed cleanup request'))
+            changed_bytes = target_path.read_bytes()
+            keys('j', 'Enter')
+            case.wait(lambda: 'Action changed; refresh' in screen())
+            assert target_path.read_bytes() == changed_bytes, 'stale cleanup mutated record'
+            assert case.received() == 0, 'stale cleanup sent a reply'
+            keys('q')
+            case.wait(lambda: 'Space: worker' in screen() and 'CLEANUP TARGET' in screen())
+            rows = web_rows()
+            row = next(row for row in rows if row['id'] == target['id'])
+            keys(*(['j'] * rows.index(row)), 'x')
+            case.wait(lambda: 'Free-form result' in screen())
+            assert 'Changed cleanup request' in screen(), screen()
+            print('PASS: actual CLI rejects stale cleanup; error visible; refreshed rows retain other entry')
+        keys(*(['j'] * moves), 'Enter')
+        if choice == 'result':
+            case.wait(lambda: 'Result (Ctrl-C cancels):' in screen())
+            keys('Observed isolated result', 'Enter')
+        case.wait(lambda: 'Space: worker' in screen() and 'CLEANUP TARGET' not in screen())
+        saved = json.loads(target_path.read_text())
+        assert saved['status'] == 'resolved' and saved['cleanup']['choice'] == choice, saved
+        assert saved['cleanup']['revision'] == row['revision'], saved
+        assert saved['cleanup']['answer'] == ('Observed isolated result' if choice == 'result' else ''), saved
+        assert 'delivery' not in saved, saved
+        assert original_path.read_bytes() == original_bytes, 'cleanup changed unaffected action'
+        assert [row['id'] for row in web_rows()] == [item['id']], 'cleanup removed another row'
+        assert case.received() == 0, 'cleanup sent a reply to worker'
+        assert 'REAL WORKER REQUEST' in screen(), screen()
+        keys('q')
+        case.wait(lambda: 'REAL WORKER REQUEST' not in screen())
+        print('PASS: x ' + choice + ' -> actual CLI resolves selected id/revision; another row stays; no reply delivered')
+    keys('C-t', 'a')
+    case.wait(lambda: 'REAL WORKER REQUEST' in screen())
     keys('Enter')
     case.wait(lambda: 'Choose response' in screen())
     assert case.received() == 0, 'opening response choices sent to worker'

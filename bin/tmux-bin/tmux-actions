@@ -49,7 +49,7 @@ def select(entries, header, navigation=False):
             (Path(directory) / str(index)).write_text(body)
             rows.append(f"{index}\t{' '.join(title.split())}")
         # Ignore user defaults so only explicit UI choices can send replies.
-        keys = ['--expect=enter,space'] if navigation else []
+        keys = ['--expect=enter,space,x'] if navigation else []
         viewer = subprocess.run([
             'fzf', '--disabled', '--layout=reverse', '--no-sort', '--no-multi', '--delimiter=\t',
             '--with-nth=2..', '--header=' + header,
@@ -99,6 +99,25 @@ def response(item):
     return dict(op='submit', id=item['id'], revision=item['revision'], **payload)
 
 
+def cleanup(item):
+    choices = [('Cancel', None), ('Withdraw', 'withdraw'), ('Report done', 'done'),
+               ('Free-form result', 'result')]
+    selected = select([(title, detail(item)) for title, _ in choices],
+                      'Manual cleanup; Enter: confirm, q: cancel')
+    if selected is None or choices[selected][1] is None:
+        return None
+    request = dict(op='cleanup', id=item['id'], revision=item['revision'], choice=choices[selected][1])
+    if request['choice'] == 'result':
+        try:
+            answer = input('Result (Ctrl-C cancels): ').strip()
+        except (EOFError, KeyboardInterrupt):
+            return None
+        if not answer:
+            return None
+        request['answer'] = answer
+    return request
+
+
 def main():
     while True:
         result, diagnostics = api(dict(op='list'))
@@ -118,10 +137,17 @@ def main():
         if route_error:
             select([('Worker navigation diagnostics', route_error)], 'q: back')
         entries = [(f"[{label(item)}] {item['owner']} | {item['title']}", detail(item)) for item in items]
-        selected = select(entries, 'Action Required; j/k: move, Enter: respond, Space: worker, q: close', navigation=True)
+        selected = select(entries, 'Action Required; j/k: move, Enter: respond, Space: worker, x: cleanup, q: close', navigation=True)
         if selected is None:
             return 0
         key, index = selected
+        if key == 'x':
+            request = cleanup(items[index])
+            if request is not None:
+                result, diagnostics = api(request)
+                if diagnostics:
+                    select([('Cleanup failed' if result is None else 'CLI diagnostics', diagnostics)], 'q: back')
+            continue
         if key == 'space':
             matches = [route for route in routes or [] if route['id'] == items[index]['id']]
             if routes is None or route_error:
