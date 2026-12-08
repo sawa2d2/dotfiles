@@ -26,6 +26,9 @@ FIXTURE
 # The installed status command must work without its directory on tmux's PATH.
 cat > "$TMP/.local/bin/agent-task" <<'FIXTURE'
 #!/bin/sh
+if [ "$#" -eq 1 ] && [ "$1" = actions ]; then
+  exec "$HOME/bin/agent-task" "$@"
+fi
 [ "$#" -eq 1 ] && [ "$1" = actions-status ] || exit 2
 value=$(cat "$HOME/action-count")
 case "$value" in
@@ -40,7 +43,15 @@ export PATH="$TMP/bin:$PATH" HOME="$TMP"
 [[ :$PATH: != *":$HOME/.local/bin:"* ]] || fail 'installed fixture directory is on PATH'
 unset TMUX
 ln -s "$ROOT/home/.tmux.conf" "$TMP/.tmux.conf"
-tmux -f "$TMP/.tmux.conf" new-session -d -s test -x 120 -y 20 -n alpha
+# Supply a private palette even in a fresh checkout without generated files.
+THEME_VARIANT=teal
+source "$ROOT/theme/colors.sh"
+for name in bg fg accent selected active inactive white prefix border_active; do
+  variable="COLOR_$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]')"
+  printf "set -g @color_%s '%s'\n" "$name" "${!variable}"
+done > "$TMP/test.conf"
+printf 'source-file "%s"\n' "$TMP/.tmux.conf" >> "$TMP/test.conf"
+tmux -f "$TMP/test.conf" new-session -d -s test -x 120 -y 20 -n alpha
 tmux new-window -d -t test: -n beta
 tmux new-window -d -t test: -n gamma
 session=$(tmux display-message -p -t test '#{session_id}')
@@ -199,7 +210,9 @@ try:
     tm("set-option", "-g", "@tmux_spinner_step", step)
     observe(0.2)
     stopped = tm("show-options", "-gqv", "@tmux_spinner_frame")
-    assert not any(observe(0.3).values()), "spinner did not stop for recovery test"
+    # Badge color changes may redraw the same stopped spinner glyph.
+    assert all(glyph == frames[int(stopped)]
+               for events in observe(0.3).values() for _, glyph in events), "spinner did not stop for recovery test"
     assert tm("show-options", "-gqv", "@tmux_spinner_frame") == stopped
     reload()
     check_cycle("stopped recovery")
@@ -263,46 +276,92 @@ for width in (80, 120):
     tm("new-session", "-d", "-s", "screen", "-x", str(width), "-y", "24",
        "env -u TMUX tmux attach-session -t dense")
     try:
-        for value in ("1", "12345", "0", "error"):
+        for value in ("2", "12345", "0", "error"):
             count.write_text(value + "\n")
             time.sleep(2.2)
             row = tm("capture-pane", "-p", "-t", "screen:1.1").splitlines()[0]
             date = re.search(r"\d{4}/\d{2}/\d{2} \((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\) \d{2}:\d{2}", row)
             assert date, ("English date missing", width, value, row)
-            label = "" if value == "0" else '{"error":"fixture source failed"}' if value == "error" else "● " + value
-            expected = "[dense] " + (label + " " if label else "") + date.group()
+            label = "" if value == "0" else '{"error":"fixture source failed"}' if value == "error" else "!" + value
+            expected = (" " + label + "  " if label else "") + "[dense] " + date.group()
             assert expected in row, ("status order and spacing", width, value, row)
             if value == "0":
-                assert "●" not in row, (width, value, row)
+                assert "●" not in row and "!" not in row, (width, value, row)
             elif value == "error":
                 assert '{"error":"fixture source failed"}' in row, (width, value, row)
             else:
-                assert "● " + value in row, (width, value, row)
+                assert "!" + value in row and "! " not in row, (width, value, row)
             styled = tm("capture-pane", "-pe", "-t", "screen:1.1").splitlines()[0]
             styles = [("[dense]", 38, "@color_white"), ("[dense]", 48, "@color_active"),
                       (date.group(), 38, "@color_white"), (date.group(), 48, "@color_active")]
-            if label:
-                styles += [(label, 38, "@color_accent"), (label, 48, "@color_active")]
             for needle, channel, option in styles:
                 color = tm("show-options", "-gqv", option).lstrip("#")
                 rgb = tuple(str(int(color[i:i+2], 16)) for i in (0, 2, 4))
                 codes = re.findall(r"\x1b\[" + str(channel) + r";2;(\d+);(\d+);(\d+)m", styled[:styled.index(needle)])
                 assert codes and codes[-1] == rgb, (width, value, option, styled)
+            if value == "0":
+                prefix = styled[:styled.index("[dense]")]
+                assert prefix.endswith(" ") and not prefix.endswith("  "), ("zero session margin", styled)
+            # Force each second of the three-second cycle through the real renderer.
+            if value == "2":
+                original = tm("show-options", "-gqv", "status-right")
+                for second, color in enumerate(("#af5f00", "#af5f00", "#ffaf00")):
+                    tm("set-option", "-g", "status-right", original.replace("%s", str(second)))
+                    tm("refresh-client", "-S")
+                    time.sleep(0.2)
+                    pulse = tm("capture-pane", "-pe", "-t", "screen:1.1").splitlines()[0]
+                    prefix = pulse[:pulse.index("!2")]
+                    assert prefix.endswith(" ") and not prefix.endswith("  "), ("left badge padding", pulse)
+                    codes = re.findall(r"\x1b\[48;2;(\d+);(\d+);(\d+)m", prefix)
+                    rgb = tuple(str(int(color[i:i+2], 16)) for i in (1, 3, 5))
+                    assert codes and codes[-1] == rgb, (width, second, pulse)
+                    # The base background must switch to badge color without an outer space.
+                    badge_start = prefix.rindex("\x1b[48;2;" + ";".join(rgb) + "m")
+                    backgrounds = re.findall(r"\x1b\[48;2;(\d+);(\d+);(\d+)m", prefix[:badge_start])
+                    assert backgrounds[-1] != ("57", "57", "57"), ("outer badge margin", pulse)
+                    foregrounds = re.findall(r"\x1b\[38;2;(\d+);(\d+);(\d+)m", prefix)
+                    assert foregrounds[-1] == (("0", "0", "0") if second == 2 else ("255", "255", "255")), pulse
+                    # Both base colors must be restored before the one separator.
+                    suffix = pulse[pulse.index("!2") + 2:pulse.index("[dense]")]
+                    assert suffix.startswith(" \x1b"), ("right badge padding", pulse)
+                    reset, separator = suffix[1:].split(" ", 1)
+                    assert separator == "", ("badge separator", pulse)
+                    for channel, option in ((38, "@color_white"), (48, "@color_active")):
+                        base = tm("show-options", "-gqv", option).lstrip("#")
+                        rgb = tuple(str(int(base[i:i+2], 16)) for i in (0, 2, 4))
+                        codes = re.findall(r"\x1b\[" + str(channel) + r";2;(\d+);(\d+);(\d+)m",
+                                           prefix + "!2" + reset)
+                        assert codes and codes[-1] == rgb, ("badge color reset", channel, pulse)
+                    plain = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", pulse)
+                    assert expected in plain and len(plain) <= width, (width, second, plain)
+                tm("set-option", "-g", "status-right", original)
+                if width == 120:
+                    # Also observe a full live cycle without forcing redraws.
+                    colors = set()
+                    end = time.monotonic() + 3.3
+                    while time.monotonic() < end:
+                        time.sleep(0.2)
+                        live = tm("capture-pane", "-pe", "-t", "screen:1.1").splitlines()[0]
+                        codes = re.findall(r"\x1b\[48;2;(\d+);(\d+);(\d+)m", live[:live.index("!2")])
+                        colors.add(codes[-1])
+                    assert colors == {("175", "95", "0"), ("255", "175", "0")}, colors
+            assert len(row) <= width, (width, value, row)
             assert "1:w001" in row, ("window list hidden", width, value, row)
             assert "999999" not in row, ("pane history mistaken for status", row)
             print(f"PASS: {width} columns, {value}: {row}")
         if width == 120:
             bindings = [shlex.split(line) for line in tm("list-keys", "-T", "prefix").splitlines()]
-            binding = next(parts[4:] for parts in bindings if parts[3] == "A")
-            assert binding == ["display-popup", "-E", "-h", "80%", "-w", "90%", "agent-task actions"], binding
-            tm("send-keys", "-t", "screen:1.1", "C-t", "A")
+            binding = next(parts[4:] for parts in bindings if parts[3] == "a")
+            binding[-1] = binding[-1].replace(r"\$", "$")
+            assert binding == ["display-popup", "-E", "-h", "80%", "-w", "90%", '"$HOME/.local/bin/agent-task" actions'], binding
+            tm("send-keys", "-t", "screen:1.1", "C-t", "a")
             time.sleep(0.5)
             assert "ACTION POPUP FIXTURE" in tm("capture-pane", "-p", "-t", "screen:1.1"), "popup did not open"
             tm("send-keys", "-t", "screen:1.1", "C-c")
             time.sleep(0.5)
             assert "ACTION POPUP FIXTURE" not in tm("capture-pane", "-p", "-t", "screen:1.1"), "popup did not close"
             assert (count.parent / "action-invocations").read_text() == "actions\n", "unexpected popup invocation"
-            print("PASS: Prefix+Shift-A opens public agent-task actions popup; Ctrl-C closes")
+            print("PASS: Prefix+a opens public agent-task actions popup; Ctrl-C closes")
     finally:
         tm("kill-session", "-t", "screen")
         tm("kill-session", "-t", "dense")
