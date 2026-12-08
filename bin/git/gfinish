@@ -116,8 +116,8 @@ if [[ -n ${AGENT_APPROVAL_DIR:-} ]]; then
   approval_top=$(realpath -- "$(git rev-parse --show-toplevel)")
   approval_marker=$AGENT_APPROVAL_DIR/$(printf %s "$approval_top" | sha256sum | cut -c1-64)
   if [[ -z $(find "$approval_marker" -maxdepth 0 -mmin -60 2> /dev/null) ]]; then
-    echo "gfinish: an agent needs the user to say approved first" >&2
-    echo "gfinish: approval counts only in a session whose working directory is in $approval_top" >&2
+    echo 'gfinish: an agent needs the user to send exactly A or A "/absolute/worktree" first' >&2
+    echo "gfinish: send A from a session in $approval_top, or A \"$approval_top\" from another session" >&2
     exit 1
   fi
 fi

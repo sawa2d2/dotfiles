@@ -245,7 +245,7 @@ refused() {
   branch=$(git branch --show-current)
   before=$(git rev-parse main)
   if AGENT_APPROVAL_DIR=$approval_dir "$gfinish" -y -m "$branch" > "$tmp/out" 2>&1; then fail "$branch: $1 accepted"; fi
-  grep -qx 'gfinish: an agent needs the user to say approved first' "$tmp/out" || fail "$branch: $1 message"
+  grep -qxF 'gfinish: an agent needs the user to send exactly A or A "/absolute/worktree" first' "$tmp/out" || fail "$branch: $1 message"
   [[ $(git rev-parse main) == "$before" && $(git branch --show-current) == "$branch" ]] || fail "$branch: $1 changed state"
 }
 refused 'missing marker'
@@ -260,7 +260,7 @@ finished feat/h 1
 [[ ! -e $marker ]] || fail 'feat/h: marker not used up'
 change feat/i
 refused 'reused marker'
-grep -qxF "gfinish: approval counts only in a session whose working directory is in $(realpath "$tmp/repo")" "$tmp/out" ||
+grep -qxF "gfinish: send A from a session in $(realpath "$tmp/repo"), or A \"$(realpath "$tmp/repo")\" from another session" "$tmp/out" ||
   fail 'feat/i: expected top level not named'
 # A linked worktree (reached through a symlink, with a space in its path) has
 # its own key: approval in the primary checkout does not finish it.
@@ -273,7 +273,7 @@ git commit -qam feat/j
 git push -q origin feat/j
 touch "$marker"
 refused 'marker of the primary checkout'
-grep -qxF "gfinish: approval counts only in a session whose working directory is in $tmp/linked wt" "$tmp/out" ||
+grep -qxF "gfinish: send A from a session in $tmp/linked wt, or A \"$tmp/linked wt\" from another session" "$tmp/out" ||
   fail 'feat/j: linked worktree not named'
 linked_marker=$approval_dir/$(printf %s "$tmp/linked wt" | sha256sum | cut -c1-64)
 touch "$linked_marker"
