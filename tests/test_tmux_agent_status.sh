@@ -12,7 +12,7 @@ fail() {
 
 # Route every tmux call, including those from the scripts, to a private server
 # that loads the real configuration through the installed symlink.
-mkdir "$TMP/bin"
+mkdir -p "$TMP/bin" "$TMP/.local/bin"
 printf '#!/bin/sh\nexec %s -S %s "$@"\n' "$(command -v tmux)" "$SOCKET" > "$TMP/bin/tmux"
 cat > "$TMP/bin/agent-task" <<'FIXTURE'
 #!/bin/sh
@@ -21,6 +21,11 @@ if [ "$#" -eq 1 ] && [ "$1" = actions ]; then
   printf 'ACTION POPUP FIXTURE\n'
   exec sleep 120
 fi
+exit 2
+FIXTURE
+# The installed status command must work without its directory on tmux's PATH.
+cat > "$TMP/.local/bin/agent-task" <<'FIXTURE'
+#!/bin/sh
 [ "$#" -eq 1 ] && [ "$1" = actions-status ] || exit 2
 value=$(cat "$HOME/action-count")
 case "$value" in
@@ -30,8 +35,9 @@ case "$value" in
 esac
 FIXTURE
 printf '2\n' > "$TMP/action-count"
-chmod +x "$TMP/bin/tmux" "$TMP/bin/agent-task"
+chmod +x "$TMP/bin/tmux" "$TMP/bin/agent-task" "$TMP/.local/bin/agent-task"
 export PATH="$TMP/bin:$PATH" HOME="$TMP"
+[[ :$PATH: != *":$HOME/.local/bin:"* ]] || fail 'installed fixture directory is on PATH'
 unset TMUX
 ln -s "$ROOT/home/.tmux.conf" "$TMP/.tmux.conf"
 tmux -f "$TMP/.tmux.conf" new-session -d -s test -x 120 -y 20 -n alpha
@@ -264,7 +270,8 @@ for width in (80, 120):
             date = re.search(r"\d{4}/\d{2}/\d{2} \((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\) \d{2}:\d{2}", row)
             assert date, ("English date missing", width, value, row)
             label = "" if value == "0" else '{"error":"fixture source failed"}' if value == "error" else "● " + value
-            assert "[dense] " + label + " " + date.group() in row, ("status order", width, value, row)
+            expected = "[dense] " + (label + " " if label else "") + date.group()
+            assert expected in row, ("status order and spacing", width, value, row)
             if value == "0":
                 assert "●" not in row, (width, value, row)
             elif value == "error":
@@ -274,8 +281,8 @@ for width in (80, 120):
             styled = tm("capture-pane", "-pe", "-t", "screen:1.1").splitlines()[0]
             styles = [("[dense]", 38, "@color_white"), ("[dense]", 48, "@color_active"),
                       (date.group(), 38, "@color_white"), (date.group(), 48, "@color_active")]
-            if value.isdigit() and value != "0":
-                styles += [("●", 38, "@color_accent"), ("●", 48, "@color_active")]
+            if label:
+                styles += [(label, 38, "@color_accent"), (label, 48, "@color_active")]
             for needle, channel, option in styles:
                 color = tm("show-options", "-gqv", option).lstrip("#")
                 rgb = tuple(str(int(color[i:i+2], 16)) for i in (0, 2, 4))
