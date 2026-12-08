@@ -14,7 +14,23 @@ fail() {
 # that loads the real configuration through the installed symlink.
 mkdir "$TMP/bin"
 printf '#!/bin/sh\nexec %s -S %s "$@"\n' "$(command -v tmux)" "$SOCKET" > "$TMP/bin/tmux"
-chmod +x "$TMP/bin/tmux"
+cat > "$TMP/bin/agent-task" <<'FIXTURE'
+#!/bin/sh
+if [ "$#" -eq 1 ] && [ "$1" = actions ]; then
+  printf '%s\n' "$*" >> "$HOME/action-invocations"
+  printf 'ACTION POPUP FIXTURE\n'
+  exec sleep 120
+fi
+[ "$#" -eq 1 ] && [ "$1" = actions-status ] || exit 2
+value=$(cat "$HOME/action-count")
+case "$value" in
+  0) ;;
+  error) printf '%s\n' '{"error":"fixture source failed"}'; exit 1 ;;
+  *) printf '● %s\n' "$value" ;;
+esac
+FIXTURE
+printf '2\n' > "$TMP/action-count"
+chmod +x "$TMP/bin/tmux" "$TMP/bin/agent-task"
 export PATH="$TMP/bin:$PATH" HOME="$TMP"
 unset TMUX
 ln -s "$ROOT/home/.tmux.conf" "$TMP/.tmux.conf"
@@ -212,6 +228,77 @@ finally:
             client.terminate()
             client.wait(timeout=3)
         os.close(fd)
+PYTEST
+
+# A nested real tmux client is rendered by the outer pane's terminal emulator.
+# Capture only its first screen row: pane output/history cannot satisfy checks.
+python3 - <<'PYTEST'
+import os
+import re
+import shlex
+import subprocess
+import time
+from pathlib import Path
+
+
+def tm(*args):
+    return subprocess.check_output(["tmux", *args], text=True).rstrip("\n")
+
+
+count = Path(os.environ["HOME"]) / "action-count"
+tm("set-option", "-g", "default-terminal", "xterm-256color")
+for width in (80, 120):
+    count.write_text("1\n")
+    tm("new-session", "-d", "-s", "dense", "-x", str(width), "-y", "24",
+       "-n", "w001", "printf '● 999999 pane history decoy\n'; exec sleep 120")
+    for index in range(2, 15):
+        tm("new-window", "-d", "-t", "dense:", "-n", f"w{index:03}", "sleep 120")
+    # Clear TMUX only in the private pane, to attach to the private server.
+    tm("new-session", "-d", "-s", "screen", "-x", str(width), "-y", "24",
+       "env -u TMUX tmux attach-session -t dense")
+    try:
+        for value in ("1", "12345", "0", "error"):
+            count.write_text(value + "\n")
+            time.sleep(2.2)
+            row = tm("capture-pane", "-p", "-t", "screen:1.1").splitlines()[0]
+            date = re.search(r"\d{4}/\d{2}/\d{2} \((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\) \d{2}:\d{2}", row)
+            assert date, ("English date missing", width, value, row)
+            label = "" if value == "0" else '{"error":"fixture source failed"}' if value == "error" else "● " + value
+            assert "[dense] " + label + " " + date.group() in row, ("status order", width, value, row)
+            if value == "0":
+                assert "●" not in row, (width, value, row)
+            elif value == "error":
+                assert '{"error":"fixture source failed"}' in row, (width, value, row)
+            else:
+                assert "● " + value in row, (width, value, row)
+            styled = tm("capture-pane", "-pe", "-t", "screen:1.1").splitlines()[0]
+            styles = [("[dense]", 38, "@color_white"), ("[dense]", 48, "@color_active"),
+                      (date.group(), 38, "@color_white"), (date.group(), 48, "@color_active")]
+            if value.isdigit() and value != "0":
+                styles += [("●", 38, "@color_accent"), ("●", 48, "@color_active")]
+            for needle, channel, option in styles:
+                color = tm("show-options", "-gqv", option).lstrip("#")
+                rgb = tuple(str(int(color[i:i+2], 16)) for i in (0, 2, 4))
+                codes = re.findall(r"\x1b\[" + str(channel) + r";2;(\d+);(\d+);(\d+)m", styled[:styled.index(needle)])
+                assert codes and codes[-1] == rgb, (width, value, option, styled)
+            assert "1:w001" in row, ("window list hidden", width, value, row)
+            assert "999999" not in row, ("pane history mistaken for status", row)
+            print(f"PASS: {width} columns, {value}: {row}")
+        if width == 120:
+            bindings = [shlex.split(line) for line in tm("list-keys", "-T", "prefix").splitlines()]
+            binding = next(parts[4:] for parts in bindings if parts[3] == "A")
+            assert binding == ["display-popup", "-E", "-h", "80%", "-w", "90%", "agent-task actions"], binding
+            tm("send-keys", "-t", "screen:1.1", "C-t", "A")
+            time.sleep(0.5)
+            assert "ACTION POPUP FIXTURE" in tm("capture-pane", "-p", "-t", "screen:1.1"), "popup did not open"
+            tm("send-keys", "-t", "screen:1.1", "C-c")
+            time.sleep(0.5)
+            assert "ACTION POPUP FIXTURE" not in tm("capture-pane", "-p", "-t", "screen:1.1"), "popup did not close"
+            assert (count.parent / "action-invocations").read_text() == "actions\n", "unexpected popup invocation"
+            print("PASS: Prefix+Shift-A opens public agent-task actions popup; Ctrl-C closes")
+    finally:
+        tm("kill-session", "-t", "screen")
+        tm("kill-session", "-t", "dense")
 PYTEST
 
 echo 'PASS: tmux agent status'
