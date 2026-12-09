@@ -20,8 +20,13 @@ cat > "$TMP/bin/agent-task" <<'FIXTURE'
 #!/bin/sh
 if [ "$1" = action ]; then
   if [ -n "${TMUX_ACTION_TEST_CLI:-}" ]; then exec "$TMUX_ACTION_TEST_CLI" "$@"; fi
-  cat >/dev/null
-  echo '[{"id":"first"},{"id":"second"}]'
+  request=$(cat)
+  case "$request" in
+    *'"op": "navigate"'*)
+      printf '%s\n' "$request" >> "$HOME/navigation"
+      echo 'Owner unavailable' >&2; exit 1 ;;
+  esac
+  echo '[{"id":"second","origin":"/second"},{"id":"first","origin":"/first"}]'
   exit 0
 fi
 [ "$1" = action-web ] && [ "$2" = --workspace ] && [ "$3" = "$HOME/cockpit-workspace" ] || exit 2
@@ -484,7 +489,9 @@ for width in ((120,) if os.environ.get("TMUX_ACTION_POPUP_ONLY") == "1" else (80
                 print('PASS: older API cleanup error displayed; rows refreshed; normal Space/Enter remain usable')
                 tm("send-keys", "-t", "screen:1.1", "Space")
                 time.sleep(0.5)
-                assert "No associated worker" in tm("capture-pane", "-p", "-t", "screen:1.1")
+                assert "Owner unavailable" in tm("capture-pane", "-p", "-t", "screen:1.1")
+                requests = (count.parent / "navigation").read_text().splitlines()
+                assert [json.loads(line) for line in requests] == [dict(op="navigate", origin="/first", id="first")]
                 assert not submissions.exists(), "Space sent a response"
                 tm("send-keys", "-t", "screen:1.1", "q")
                 time.sleep(0.4)
@@ -594,31 +601,31 @@ try:
     except AssertionError:
         raise AssertionError('x did not open cleanup choices: ' + screen())
     keys('Enter')
-    case.wait(lambda: 'Space: worker' in screen())
+    case.wait(lambda: 'Space: owner' in screen())
     assert case.action(dict(op='list')) == before_cleanup, 'default Cancel changed action records'
     assert case.received() == 0, 'cleanup Cancel sent a reply'
     print('PASS: x opens cleanup menu; default Cancel writes nothing and sends nothing')
     keys('x')
     case.wait(lambda: 'Free-form result' in screen())
     keys('q')
-    case.wait(lambda: 'Space: worker' in screen())
+    case.wait(lambda: 'Space: owner' in screen())
     keys('x')
     case.wait(lambda: 'Free-form result' in screen())
     keys('j', 'j', 'j', 'Enter')
     case.wait(lambda: 'Result (Ctrl-C cancels):' in screen())
     keys('Space', 'Enter')
-    case.wait(lambda: 'Space: worker' in screen())
+    case.wait(lambda: 'Space: owner' in screen())
     assert case.action(dict(op='list')) == before_cleanup, 'q or blank result changed action records'
     assert case.received() == 0, 'q or blank result sent a reply'
     print('PASS: cleanup q and blank free-form result preserve records and send nothing')
     case.tmux('set-option', '-p', '-t', case.pane, '@codex_delegate_task', 'different')
     keys('Space')
-    case.wait(lambda: 'Cannot open worker' in screen())
+    case.wait(lambda: 'Cannot open owner' in screen())
     assert 'ui' in case.tmux('list-clients', '-F', '#{session_name}'), 'stale pane changed focus'
     assert case.received() == 0, 'stale navigation sent reply'
     case.tmux('set-option', '-p', '-t', case.pane, '@codex_delegate_task', case.identity)
     keys('q')
-    case.wait(lambda: 'Space: worker' in screen())
+    case.wait(lambda: 'Space: owner' in screen())
     print('PASS: stale worker pane rejected visibly without changing focus or sending')
     keys('Space')
     case.wait(lambda: case.tmux('display-message', '-p', '-t', 'isolated', '#{pane_id}') == case.pane
@@ -659,7 +666,7 @@ try:
             assert target_path.read_bytes() == changed_bytes, 'stale cleanup mutated record'
             assert case.received() == 0, 'stale cleanup sent a reply'
             keys('q')
-            case.wait(lambda: 'Space: worker' in screen() and 'CLEANUP TARGET' in screen())
+            case.wait(lambda: 'Space: owner' in screen() and 'CLEANUP TARGET' in screen())
             rows = web_rows()
             row = next(row for row in rows if row['id'] == target['id'])
             keys(*(['j'] * rows.index(row)), 'x')
@@ -670,7 +677,7 @@ try:
         if choice == 'result':
             case.wait(lambda: 'Result (Ctrl-C cancels):' in screen())
             keys('Observed isolated result', 'Enter')
-        case.wait(lambda: 'Space: worker' in screen() and 'CLEANUP TARGET' not in screen())
+        case.wait(lambda: 'Space: owner' in screen() and 'CLEANUP TARGET' not in screen())
         saved = json.loads(target_path.read_text())
         assert saved['status'] == 'resolved' and saved['cleanup']['choice'] == choice, saved
         assert saved['cleanup']['revision'] == row['revision'], saved

@@ -135,9 +135,9 @@ def main():
         routes, route_error = api(dict(op='list', directory=origins,
                                       workspace=str((Path.home() / 'cockpit-workspace').resolve())), 'action')
         if route_error:
-            select([('Worker navigation diagnostics', route_error)], 'q: back')
+            select([('Owner navigation diagnostics', route_error)], 'q: back')
         entries = [(f"[{label(item)}] {item['owner']} | {item['title']}", detail(item)) for item in items]
-        selected = select(entries, 'Action Required; j/k: move, Enter: respond, Space: worker, x: cleanup, q: close', navigation=True)
+        selected = select(entries, 'Action Required; j/k: move, Enter: respond, Space: owner, x: cleanup, q: close', navigation=True)
         if selected is None:
             return 0
         key, index = selected
@@ -154,15 +154,12 @@ def main():
                 error = route_error
             elif len(matches) != 1:
                 error = 'Action disappeared or ID is ambiguous; reopen the list.'
-            elif not matches[0].get('worker'):
-                error = 'No associated worker for this action.'
             else:
                 route = matches[0]
-                result, error = api(dict(op='jump', origin=route['origin'], id=route['id'],
-                                         worker=route['worker']), 'action')
+                result, error = api(dict(op='navigate', origin=route['origin'], id=route['id']), 'action')
                 if result is not None and not error:
                     return 0
-            select([('Cannot open worker', error)], 'q: back')
+            select([('Cannot open owner', error)], 'q: back')
             continue
         request = response(items[index])
         if request is None:
