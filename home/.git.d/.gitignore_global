@@ -97,3 +97,5 @@ terraform.rc
 # Agent progress file (agent-config autonomous-development skill)
 .agent-progress.md
 
+
+**/.claude/settings.local.json
