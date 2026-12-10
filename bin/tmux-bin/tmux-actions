@@ -119,6 +119,7 @@ def cleanup(item):
 
 
 def main():
+    handled = False
     while True:
         result, diagnostics = api(dict(op='list'))
         if diagnostics:
@@ -127,7 +128,8 @@ def main():
                 return 1
         items = result['items']
         if not items:
-            select([('No current Action Required entries.', 'No current Action Required entries.')], 'q: close')
+            if not handled:
+                select([('No current Action Required entries.', 'No current Action Required entries.')], 'q: close')
             return 0
         state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
         origins = os.environ.get('AGENT_CONFIG_OCP_ORIGINS') or str(
@@ -145,6 +147,8 @@ def main():
             request = cleanup(items[index])
             if request is not None:
                 result, diagnostics = api(request)
+                if result is not None:
+                    handled = True
                 if diagnostics:
                     select([('Cleanup failed' if result is None else 'CLI diagnostics', diagnostics)], 'q: back')
             continue
@@ -168,7 +172,7 @@ def main():
         if diagnostics:
             select([('Submission failed' if result is None else 'CLI diagnostics', diagnostics)], 'q: back')
         if result is not None:
-            return 0
+            handled = True
 
 
 if __name__ == '__main__':

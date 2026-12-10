@@ -46,6 +46,16 @@ esac
 [ "$request" = '{"op": "list"}' ] || exit 2
 if [ -n "${TMUX_ACTION_TEST_CLI:-}" ]; then
   printf '%s\n' '{"op":"list"}' | "$TMUX_ACTION_TEST_CLI" "$@"
+elif [ -f "$HOME/popup-items" ]; then
+  python3 - <<'PYITEMS'
+import json
+from pathlib import Path
+home = Path.home()
+log = home / 'submissions'
+sent = {json.loads(line)['id'] for line in log.read_text().splitlines()} if log.exists() else set()
+items = json.loads((home / 'popup-items').read_text())
+print(json.dumps({'items': [item for item in items if item['id'] not in sent]}))
+PYITEMS
 else
   case "$(cat "$HOME/action-count")" in
     error) echo 'actual CLI failure fixture' >&2; exit 1 ;;
@@ -497,6 +507,10 @@ for width in ((120,) if os.environ.get("TMUX_ACTION_POPUP_ONLY") == "1" else (80
                 time.sleep(0.4)
                 tm("send-keys", "-t", "screen:1.1", "q")
                 time.sleep(0.3)
+                listed = subprocess.check_output(["agent-task", "action-web", "--workspace", str(count.parent / "cockpit-workspace")],
+                                                 input='{"op": "list"}', text=True)
+                popup_items = count.parent / "popup-items"
+                popup_items.write_text(json.dumps(json.loads(listed)["items"][:2]))
                 tm("send-keys", "-t", "screen:1.1", "C-t", "a")
                 time.sleep(0.5)
                 tm("send-keys", "-t", "screen:1.1", "Enter")
@@ -511,17 +525,18 @@ for width in ((120,) if os.environ.get("TMUX_ACTION_POPUP_ONLY") == "1" else (80
                 time.sleep(0.4)
                 sent = [json.loads(line) for line in submissions.read_text().splitlines()]
                 assert sent == [dict(op="submit", id="first", revision="snapshot-1", choice="candidate", answer="Keep")], sent
-                assert "ACTION POPUP FIXTURE" not in tm("capture-pane", "-p", "-t", "screen:1.1"), "successful response left popup open"
-                tm("send-keys", "-t", "screen:1.1", "C-t", "a")
-                time.sleep(0.5)
-                tm("send-keys", "-t", "screen:1.1", "j", "Enter")
+                screen = tm("capture-pane", "-p", "-t", "screen:1.1")
+                assert "Second request detail" in screen and "ACTION POPUP FIXTURE" not in screen, ("remaining action missing", screen)
+                tm("send-keys", "-t", "screen:1.1", "Enter")
                 time.sleep(0.3)
                 assert "Literal permitted reply" in tm("capture-pane", "-p", "-t", "screen:1.1")
                 tm("send-keys", "-t", "screen:1.1", "Enter")
                 time.sleep(0.4)
                 sent = [json.loads(line) for line in submissions.read_text().splitlines()]
                 assert sent[-1] == dict(op="submit", id="second", revision="snapshot-2", choice="registered"), sent
-                assert "SECOND ENTRY" not in tm("capture-pane", "-p", "-t", "screen:1.1"), "registered response left popup open"
+                screen = tm("capture-pane", "-p", "-t", "screen:1.1")
+                assert "No current" not in screen and "┌" not in screen, ("last response left popup open", screen)
+                popup_items.unlink()
                 tm("send-keys", "-t", "screen:1.1", "C-t", "a")
                 time.sleep(0.5)
                 (count.parent / "reject-submit").touch()
@@ -702,7 +717,7 @@ try:
         raise AssertionError(screen())
     received = (case.base/'received').read_text()
     assert 'Exact selected answer' in received, received
-    case.wait(lambda: 'REAL WORKER REQUEST' not in screen() and 'Choose response' not in screen())
+    case.wait(lambda: '┌' not in screen())
     keys('C-t', 'a')
     case.wait(lambda: 'No current Action Required entries.' in screen())
     keys('Enter')
