@@ -29,15 +29,7 @@ fi |
   sed -E 's/\x1B\[[0-9;]*[mK]//g' |
   case "$(uname -s)" in
   Linux)
-    if [[ -n ${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-} ]]; then
-      if [[ -z ${TMUX:-} ]]; then
-        echo "pbcopy over SSH requires tmux for OSC 52 clipboard writes" >&2
-        exit 1
-      fi
-      tmux load-buffer -w -
-    else
-      xsel --clipboard --input
-    fi
+    xsel --clipboard --input
     ;;
   Darwin)
     /usr/bin/pbcopy
