@@ -106,11 +106,18 @@ function! DotfilesTabline() abort
     return l:line
 endfunction
 set tabline=%!DotfilesTabline()
+if has('nvim')
+    set showtabline=0
+    lua require("dotfiles_tabs")
+endif
 
 " A tab name overrides its file title; empty restores the default.
 function! DotfilesRenameTab(name) abort
     let t:dotfiles_tab_name = a:name
     redrawtabline
+    if has('nvim')
+        lua require("dotfiles_tabs").update()
+    endif
 endfunction
 command! -nargs=* RenameTab call DotfilesRenameTab(<q-args>)
 
