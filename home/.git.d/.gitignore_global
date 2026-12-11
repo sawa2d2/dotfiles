@@ -94,6 +94,9 @@ terraform.rc
 .agent-handoff.md
 .backlog.md
 
+# Local batch branch list
+.gbatch-branches.txt
+
 # Agent progress file (agent-config autonomous-development skill)
 .agent-progress.md
 

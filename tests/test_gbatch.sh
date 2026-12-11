@@ -17,6 +17,7 @@ fail() {
 
 git init -q -b main "$tmp/repo"
 cd "$tmp/repo"
+git config core.excludesFile "$repo_root/home/.git.d/.gitignore_global"
 printf 'base\n' > file
 git add file
 git commit -qm base
@@ -49,6 +50,8 @@ grep -q 'No such branch: nope' "$tmp/out" || fail 'unknown branch: message'
 # --- Success: both branches merged in order, checklist printed.
 "$gbatch" feat/a feat/b > "$tmp/out" 2> /dev/null || fail 'gbatch failed'
 wt=$(sed -n 's/^Batch worktree: //p' "$tmp/out")
+[[ $(cat "$wt/.gbatch-branches.txt") == $'feat/a\nfeat/b' ]] || fail 'requested branches not recorded in order'
+git -C "$wt" check-ignore -q .gbatch-branches.txt || fail 'branch list not ignored'
 [[ $wt == "$HOME"/worktrees/owner/repo/batch/[0-9]*-[0-9]* ]] || fail "unexpected path: $wt"
 [[ $(git -C "$wt" log --merges --format=%s main..) == "Merge branch 'feat/b' into batch/"*$'\n'"Merge branch 'feat/a' into batch/"* ]] ||
   fail 'merges'
@@ -73,6 +76,7 @@ if "$gbatch" --clean > "$tmp/out" 2>&1; then fail 'dirty worktree removed'; fi
 branch feat/d file d
 if "$gbatch" feat/c feat/d feat/a > "$tmp/out" 2>&1; then fail 'conflict not reported'; fi
 wt=$(git worktree list --porcelain | sed -n 's|^worktree \(.*/batch/.*\)|\1|p')
+[[ $(cat "$wt/.gbatch-branches.txt") == $'feat/c\nfeat/d\nfeat/a' ]] || fail 'conflict: requested branches not recorded'
 grep -qF "Merge of feat/d conflicted in $wt." "$tmp/out" || fail 'conflict: message'
 grep -q 'merge the rest: feat/a$' "$tmp/out" || fail 'conflict: remaining branches'
 [[ -n $(git -C "$wt" ls-files --unmerged) ]] || fail 'conflict: not left for resolution'

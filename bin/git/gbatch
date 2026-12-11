@@ -65,6 +65,7 @@ done
 
 batch=batch/$(date +%Y%m%d-%H%M)
 worktree=$("$(dirname -- "${BASH_SOURCE[0]}")/gwt-path" -b "$batch")
+(set -o noclobber; printf '%s\n' "${branches[@]}" > "$worktree/.gbatch-branches.txt")
 # Record conflict resolutions so rebuilding the batch reuses them.
 git config rerere.enabled true
 

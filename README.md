@@ -474,10 +474,16 @@ patch output. The `diffplain` alias remains available.
 `main` in a new worktree (placed like `gwt`), enables `rerere` so resolved
 conflicts are reused when the batch is rebuilt, and merges the branches in
 order. It prints the worktree path and each branch's `Manual-check:` commit
-trailers as a checklist. On a conflict it stops and leaves the worktree for
-resolution. After testing, squash-merge each branch with `gfinish` and run
+trailers as a checklist. The worktree's `.gbatch-branches.txt` records the
+requested branches in order, including when a merge conflicts. On a conflict it
+stops and leaves the worktree for resolution. After testing, squash-merge each
+branch with `gfinish` and run
 `gbatch --clean` (`--force` to discard changes) to remove batch worktrees and
 branches. Batch branches are never pushed or merged into `main`.
+
+Run `gbatch-merge` from the batch worktree to merge `main` and then the
+branches listed in `.gbatch-branches.txt`, in order. It stops on a merge error.
+Missing listed branches are skipped with a warning.
 
 From an existing batch worktree, run `gbatch-watch main feat/a feat/b` to
 merge new commits from those local branches in order, checking approximately

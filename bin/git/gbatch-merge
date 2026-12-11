@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Merge main and the branches recorded by gbatch into the current worktree.
+set -euo pipefail
+
+root=$(git rev-parse --show-toplevel)
+exec 3< "$root/.gbatch-branches.txt"
+git merge --no-edit main
+while IFS= read -r branch <&3 || [[ -n $branch ]]; do
+  if ! git rev-parse --verify --quiet "$branch^{commit}" > /dev/null; then
+    echo "Warning: branch not found, skipping: $branch" >&2
+    continue
+  fi
+  git merge --no-edit "$branch"
+done
