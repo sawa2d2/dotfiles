@@ -485,9 +485,11 @@ Run `gbatch-merge` from the batch worktree to merge `main` and then the
 branches listed in `.gbatch-branches.txt`, in order. It stops on a merge error.
 Missing listed branches are skipped with a warning.
 
-From an existing batch worktree, run `gbatch-watch main feat/a feat/b` to
-merge new commits from those local branches in order, checking approximately
-every 3 seconds. After a pass merges changes, it pushes the batch branch to
+From an existing batch worktree, run `gbatch-watch` to watch `main` first and
+then the local branches in `.gbatch-branches.txt` in recorded order, skipping
+duplicates. The record must exist. To select branches explicitly, run
+`gbatch-watch main feat/a feat/b`. The watcher checks approximately every
+3 seconds. After a pass merges changes, it pushes the batch branch to
 `origin`. If the startup pass needs no merges, it pushes only when the existing
 remote batch branch is strictly behind the local branch. Stop it with Ctrl+C. The worktree
 must be clean, and only one watcher can run there. If a merge conflicts, the

@@ -2,10 +2,9 @@
 # Keep an existing batch worktree up to date with local branches.
 set -euo pipefail
 
-if (($# == 0)) || [[ ${1:-} == -h || ${1:-} == --help ]]; then
-  echo 'Usage: gbatch-watch <local-branch>...' >&2
-  (($# > 0)) && exit 0
-  exit 2
+if [[ ${1:-} == -h || ${1:-} == --help ]]; then
+  echo 'Usage: gbatch-watch [<local-branch>...]' >&2
+  exit 0
 fi
 
 batch_ref=$(git symbolic-ref --quiet HEAD) || {
@@ -16,6 +15,17 @@ batch_ref=$(git symbolic-ref --quiet HEAD) || {
   echo 'Run gbatch-watch on a batch/* branch.' >&2
   exit 1
 }
+if (($# == 0)); then
+  root=$(git rev-parse --show-toplevel)
+  record=$root/.gbatch-branches.txt
+  set -- main
+  while IFS= read -r branch || [[ -n $branch ]]; do
+    for previous in "$@"; do
+      [[ $branch == "$previous" ]] && continue 2
+    done
+    set -- "$@" "$branch"
+  done < "$record"
+fi
 for branch in "$@"; do
   git show-ref --verify --quiet "refs/heads/$branch" || {
     echo "No such local branch: $branch" >&2

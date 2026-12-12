@@ -32,6 +32,7 @@ git init -q -b main "$tmp/repo"
 cd "$tmp/repo"
 git init -q --bare "$tmp/origin.git"
 git remote add origin "$tmp/origin.git"
+git config core.excludesFile "$root/home/.git.d/.gitignore_global"
 cat > .git/hooks/pre-push <<'HOOK'
 #!/bin/sh
 echo push >> "$2.calls"
@@ -44,7 +45,9 @@ git branch feat/a
 git branch feat/b
 git worktree add -qb batch/test "$tmp/batch" main
 cd "$tmp/batch"
-# Baseline, unchanged waiting, and concurrent watcher exclusion.
+if "$watcher" > "$tmp/out" 2>&1; then fail 'missing record accepted'; fi
+contains '.gbatch-branches.txt' || fail 'missing record not named'
+# Explicit branches work without a record and exclude concurrent watchers.
 start main feat/a feat/b
 sleep .3
 kill -0 "$pid" || fail 'watcher did not stay running'
@@ -54,8 +57,12 @@ grep -q 'Another gbatch-watch' "$tmp/second" || fail 'lock message'
 sleep 3.2
 [[ $(git rev-parse HEAD) == "$head_before" ]] || fail 'unchanged branches created commit'
 [[ ! -e "$tmp/origin.git.calls" ]] || fail 'unchanged pass pushed'
-# Advance two branches; the next pass merges them in argument order.
+stop
+# Watch the recorded branches from a subdirectory, with main first.
+printf 'feat/b\nmain\nfeat/b\nfeat/a' > .gbatch-branches.txt
+mkdir subdir
 cd "$tmp/repo"
+git commit -q --allow-empty -m advance-main
 git switch -q feat/a
 echo a > a
 git add a
@@ -64,19 +71,23 @@ git switch -q feat/b
 echo b > b
 git add b
 git commit -qm b
-cd "$tmp/batch"
+cd "$tmp/batch/subdir"
+start
+cd ..
 wait_for contains 'Merging feat/b'
-wait_for git merge-base --is-ancestor refs/heads/feat/b HEAD
-git merge-base --is-ancestor refs/heads/feat/a HEAD || fail 'feat/a not merged'
-[[ $(git rev-list --count --merges "$head_before"..HEAD) == 2 ]] || fail 'merge count'
-first_merge=$(git rev-list --reverse --merges "$head_before"..HEAD | head -n 1)
-[[ $(git rev-parse "$first_merge^2") == $(git rev-parse refs/heads/feat/a) ]] || fail 'merge order'
+wait_for git merge-base --is-ancestor refs/heads/feat/a HEAD
+[[ $(git rev-list --count --merges "$head_before"..HEAD) == 3 ]] || fail 'merge count'
+for entry in 'HEAD~2 main' 'HEAD~1 feat/b' 'HEAD feat/a'; do
+  read -r merge branch <<< "$entry"
+  [[ $(git rev-parse "$merge^2") == $(git rev-parse "refs/heads/$branch") ]] || fail "merge order: $branch"
+done
 published=$(git rev-parse HEAD)
 batch_published() { [[ $(git --git-dir="$tmp/origin.git" rev-parse -q --verify refs/heads/batch/test) == "$published" ]]; }
 wait_for batch_published
 stop
+rm .gbatch-branches.txt
 [[ $(git --git-dir="$tmp/origin.git" for-each-ref --format='%(refname)') == refs/heads/batch/test ]] || fail 'unexpected remote refs'
-[[ $(cat "$tmp/origin.git.calls") == push ]] || fail 'expected one push for both merges'
+[[ $(cat "$tmp/origin.git.calls") == push ]] || fail 'expected one push for all merges'
 # Dirty and pre-existing merges must not be touched.
 echo dirty > untracked
 if "$watcher" main > "$tmp/out" 2>&1; then fail 'dirty worktree accepted'; fi
