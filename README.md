@@ -487,7 +487,7 @@ Missing listed branches are skipped with a warning.
 
 From an existing batch worktree, run `gbatch-watch main feat/a feat/b` to
 merge new commits from those local branches in order, checking approximately
-every 10 seconds. Stop it with Ctrl+C. It does not fetch or push. The worktree
+every 3 seconds. Stop it with Ctrl+C. It does not fetch or push. The worktree
 must be clean, and only one watcher can run there. If a merge conflicts, the
 command exits and names the branch; resolve and commit the merge (or abort it),
 then run the same command again. If a watcher is forcibly killed, remove the

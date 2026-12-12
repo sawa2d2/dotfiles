@@ -37,7 +37,7 @@ kill -0 "$pid" || fail 'watcher did not stay running'
 head_before=$(git rev-parse HEAD)
 if "$watcher" main > "$tmp/second" 2>&1; then fail 'second watcher accepted'; fi
 grep -q 'Another gbatch-watch' "$tmp/second" || fail 'lock message'
-sleep 10.2
+sleep 3.2
 [[ $(git rev-parse HEAD) == "$head_before" ]] || fail 'unchanged branches created commit'
 # Advance two branches; the next pass merges them in argument order.
 cd "$tmp/repo"
