@@ -23,6 +23,13 @@ stop() { kill "$pid"; wait "$pid" || :; pid=; }
 
 git init -q -b main "$tmp/repo"
 cd "$tmp/repo"
+git init -q --bare "$tmp/origin.git"
+git remote add origin "$tmp/origin.git"
+cat > .git/hooks/pre-push <<'HOOK'
+#!/bin/sh
+echo push >> "$2.calls"
+HOOK
+chmod +x .git/hooks/pre-push
 echo base > file
 git add file
 git commit -qm base
@@ -39,6 +46,7 @@ if "$watcher" main > "$tmp/second" 2>&1; then fail 'second watcher accepted'; fi
 grep -q 'Another gbatch-watch' "$tmp/second" || fail 'lock message'
 sleep 3.2
 [[ $(git rev-parse HEAD) == "$head_before" ]] || fail 'unchanged branches created commit'
+[[ ! -e "$tmp/origin.git.calls" ]] || fail 'unchanged pass pushed'
 # Advance two branches; the next pass merges them in argument order.
 cd "$tmp/repo"
 git switch -q feat/a
@@ -56,7 +64,12 @@ git merge-base --is-ancestor refs/heads/feat/a HEAD || fail 'feat/a not merged'
 [[ $(git rev-list --count --merges "$head_before"..HEAD) == 2 ]] || fail 'merge count'
 first_merge=$(git rev-list --reverse --merges "$head_before"..HEAD | head -n 1)
 [[ $(git rev-parse "$first_merge^2") == $(git rev-parse refs/heads/feat/a) ]] || fail 'merge order'
+published=$(git rev-parse HEAD)
+batch_published() { [[ $(git --git-dir="$tmp/origin.git" rev-parse -q --verify refs/heads/batch/test) == "$published" ]]; }
+wait_for batch_published
 stop
+[[ $(git --git-dir="$tmp/origin.git" for-each-ref --format='%(refname)') == refs/heads/batch/test ]] || fail 'unexpected remote refs'
+[[ $(cat "$tmp/origin.git.calls") == push ]] || fail 'expected one push for both merges'
 # Dirty and pre-existing merges must not be touched.
 echo dirty > untracked
 if "$watcher" main > "$tmp/out" 2>&1; then fail 'dirty worktree accepted'; fi
@@ -84,6 +97,20 @@ sleep .3
 kill -0 "$pid" || fail 'restart failed'
 [[ $(cat file) == resolved ]] || fail 'resolution lost'
 stop
+batch_published || fail 'partial pass moved remote batch branch'
+[[ $(cat "$tmp/origin.git.calls") == push ]] || fail 'partial or unchanged pass pushed'
+# Advance the remote independently, then trigger a non-fast-forward push.
+remote_tip=$(git commit-tree 'HEAD^{tree}' -p "$published" -m remote)
+git push -q origin "$remote_tip:refs/heads/batch/test"
+git -C "$tmp/repo" switch -q feat/b
+git -C "$tmp/repo" commit -q --allow-empty -m advance
+start feat/b
+watcher_exited() { ! kill -0 "$pid" 2>/dev/null; }
+wait_for watcher_exited
+if wait "$pid"; then fail 'rejected push returned success'; fi
+pid=
+contains '[rejected]' || fail 'expected push rejection'
+[[ $(git --git-dir="$tmp/origin.git" rev-parse refs/heads/batch/test) == "$remote_tip" ]] || fail 'rejected push changed remote'
 if "$watcher" missing > "$tmp/out" 2>&1; then fail 'missing branch accepted'; fi
 cd "$tmp/repo"
 if "$watcher" main > "$tmp/out" 2>&1; then fail 'non-batch branch accepted'; fi

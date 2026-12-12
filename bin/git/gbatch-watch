@@ -8,11 +8,11 @@ if (($# == 0)) || [[ ${1:-} == -h || ${1:-} == --help ]]; then
   exit 2
 fi
 
-batch=$(git symbolic-ref --quiet --short HEAD) || {
+batch_ref=$(git symbolic-ref --quiet HEAD) || {
   echo 'Run gbatch-watch on a batch/* branch.' >&2
   exit 1
 }
-[[ $batch == batch/* ]] || {
+[[ $batch_ref == refs/heads/batch/* ]] || {
   echo 'Run gbatch-watch on a batch/* branch.' >&2
   exit 1
 }
@@ -34,6 +34,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 while :; do
+  pass_head=$(git rev-parse HEAD)
   for branch in "$@"; do
     if [[ -e $(git rev-parse --git-path MERGE_HEAD) ]]; then
       echo 'An existing merge must be resolved or aborted before watching.' >&2
@@ -52,5 +53,8 @@ while :; do
       fi
     fi
   done
+  if [[ $(git rev-parse HEAD) != "$pass_head" ]]; then
+    git push --no-follow-tags origin "HEAD:$batch_ref"
+  fi
   sleep 3
 done
