@@ -18,7 +18,14 @@ wait_for() {
   fail "timed out: $*"
 }
 contains() { grep -qF "$1" "$tmp/out"; }
-start() { "$watcher" "$@" > "$tmp/out" 2>&1 & pid=$!; }
+mkdir "$tmp/bin"
+cat > "$tmp/bin/sleep" <<'SH'
+#!/bin/sh
+echo 'watcher entered polling sleep'
+exec /bin/sleep "$@"
+SH
+chmod +x "$tmp/bin/sleep"
+start() { PATH="$tmp/bin:$PATH" "$watcher" "$@" > "$tmp/out" 2>&1 & pid=$!; }
 stop() { kill "$pid"; wait "$pid" || :; pid=; }
 
 git init -q -b main "$tmp/repo"
@@ -92,16 +99,30 @@ contains 'existing merge' || fail 'existing merge message'
 echo resolved > file
 git add file
 git commit -qm resolved
+batch_published || fail 'partial pass moved remote batch branch'
+[[ $(cat "$tmp/origin.git.calls") == push ]] || fail 'partial pass pushed'
+published=$(git rev-parse HEAD)
 start main feat/a
-sleep .3
-kill -0 "$pid" || fail 'restart failed'
+wait_for contains 'watcher entered polling sleep'
+batch_published || fail 'restart did not publish resolved HEAD before polling'
 [[ $(cat file) == resolved ]] || fail 'resolution lost'
 stop
-batch_published || fail 'partial pass moved remote batch branch'
-[[ $(cat "$tmp/origin.git.calls") == push ]] || fail 'partial or unchanged pass pushed'
-# Advance the remote independently, then trigger a non-fast-forward push.
+[[ $(wc -l < "$tmp/origin.git.calls") -eq 2 ]] || fail 'expected one restart push'
+start main feat/a
+wait_for contains 'watcher entered polling sleep'
+stop
+[[ $(wc -l < "$tmp/origin.git.calls") -eq 2 ]] || fail 'equal startup pushed'
+# Advance the remote independently, leaving the tracking ref stale.
 remote_tip=$(git commit-tree 'HEAD^{tree}' -p "$published" -m remote)
 git push -q origin "$remote_tip:refs/heads/batch/test"
+git update-ref refs/remotes/origin/batch/test "$published"
+git commit -q --allow-empty -m diverge
+start main feat/a
+wait_for contains 'watcher entered polling sleep'
+stop
+[[ $(wc -l < "$tmp/origin.git.calls") -eq 3 ]] || fail 'diverged startup pushed'
+[[ $(git --git-dir="$tmp/origin.git" rev-parse refs/heads/batch/test) == "$remote_tip" ]] || fail 'diverged startup moved remote'
+# A later merge still attempts publication and reports the rejection.
 git -C "$tmp/repo" switch -q feat/b
 git -C "$tmp/repo" commit -q --allow-empty -m advance
 start feat/b

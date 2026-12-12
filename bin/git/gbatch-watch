@@ -33,6 +33,7 @@ trap 'rmdir -- "$lock"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+startup=true
 while :; do
   pass_head=$(git rev-parse HEAD)
   for branch in "$@"; do
@@ -55,6 +56,15 @@ while :; do
   done
   if [[ $(git rev-parse HEAD) != "$pass_head" ]]; then
     git push --no-follow-tags origin "HEAD:$batch_ref"
+  elif [[ $startup == true ]]; then
+    remote_tip=$(git ls-remote --refs origin "$batch_ref" | awk -v ref="$batch_ref" '$2 == ref {print $1}')
+    if [[ -n $remote_tip && $remote_tip != "$pass_head" ]] &&
+       git cat-file -e "$remote_tip^{commit}" 2>/dev/null &&
+       git merge-base --is-ancestor "$remote_tip" "$pass_head"; then
+      # Publish only if the remote still has the ancestor we inspected.
+      git push --no-follow-tags --force-with-lease="$batch_ref:$remote_tip" origin "$pass_head:$batch_ref"
+    fi
   fi
+  startup=false
   sleep 3
 done

@@ -479,7 +479,7 @@ requested branches in order, including when a merge conflicts. On a conflict it
 stops and leaves the worktree for resolution. After testing, squash-merge each
 branch with `gfinish` and run
 `gbatch --clean` (`--force` to discard changes) to remove batch worktrees and
-branches. Batch branches are never pushed or merged into `main`.
+branches. `gbatch` leaves batch branches local. Never merge them into `main`.
 
 Run `gbatch-merge` from the batch worktree to merge `main` and then the
 branches listed in `.gbatch-branches.txt`, in order. It stops on a merge error.
@@ -487,7 +487,9 @@ Missing listed branches are skipped with a warning.
 
 From an existing batch worktree, run `gbatch-watch main feat/a feat/b` to
 merge new commits from those local branches in order, checking approximately
-every 3 seconds. Stop it with Ctrl+C. It does not fetch or push. The worktree
+every 3 seconds. After a pass merges changes, it pushes the batch branch to
+`origin`. If the startup pass needs no merges, it pushes only when the existing
+remote batch branch is strictly behind the local branch. Stop it with Ctrl+C. The worktree
 must be clean, and only one watcher can run there. If a merge conflicts, the
 command exits and names the branch; resolve and commit the merge (or abort it),
 then run the same command again. If a watcher is forcibly killed, remove the
