@@ -146,4 +146,49 @@ contains '[rejected]' || fail 'expected push rejection'
 if "$watcher" missing > "$tmp/out" 2>&1; then fail 'missing branch accepted'; fi
 cd "$tmp/repo"
 if "$watcher" main > "$tmp/out" 2>&1; then fail 'non-batch branch accepted'; fi
+# Dev reads the main worktree's live record and only mutates the dev worktree.
+git switch -q main
+git worktree add -qb dev "$tmp/dev tree" main
+git push -q origin refs/heads/dev
+pushes_before_dev=$(wc -l < "$tmp/origin.git.calls")
+git worktree add -qb feat/live "$tmp/a" main
+git worktree add -q "$tmp/b" feat/b
+git -C "$tmp/a" commit -q --allow-empty -m added
+git commit -q --allow-empty -m dev-main
+main_head=$(git rev-parse HEAD)
+echo staged >> file
+git add file
+echo unstaged >> file
+echo untouched > scratch
+printf 'feat/b\nmain\nfeat/b' > .gbatch-branches.txt
+mkdir sub
+cd sub
+start --target dev
+wait_for contains 'watcher entered polling sleep'
+dev_git() { git -C "$tmp/dev tree" "$@"; }
+[[ $(dev_git rev-parse HEAD^2) == $(git rev-parse feat/b) &&
+   $(dev_git rev-parse HEAD~1^2) == "$main_head" ]] || fail 'dev merge order'
+stop
+# Restart with unchanged tips and a remote dev behind local dev.
+start --target dev
+wait_for contains 'watcher entered polling sleep'
+printf 'feat/live\n' > ../.gbatch-branches.txt
+git -C "$tmp/b" commit -q --allow-empty -m removed
+wait_for dev_git merge-base --is-ancestor feat/live HEAD
+if dev_git merge-base --is-ancestor feat/b HEAD; then fail 'removed branch updated'; fi
+echo dev > "$tmp/dev tree/file"
+dev_git commit -qam dev-side
+echo conflict > "$tmp/a/file"
+git -C "$tmp/a" commit -qam source-side
+wait_for watcher_exited
+if wait "$pid"; then fail 'dev conflict accepted'; fi
+pid=
+contains 'Merge of feat/live failed' || fail 'dev conflict not reported'
+[[ $(dev_git rev-parse MERGE_HEAD) == $(git rev-parse feat/live) &&
+   -n $(dev_git ls-files --unmerged) ]] || fail 'dev conflict not preserved'
+cd ..
+[[ $(git symbolic-ref --short HEAD) == main && $(git rev-parse HEAD) == "$main_head" &&
+   $(git show :file) == $'main\nstaged' && $(cat file) == $'main\nstaged\nunstaged' &&
+   $(cat scratch) == untouched ]] || fail 'main edits changed'
+[[ $(wc -l < "$tmp/origin.git.calls") -eq $pushes_before_dev ]] || fail 'dev watcher pushed'
 echo 'PASS: gbatch-watch'

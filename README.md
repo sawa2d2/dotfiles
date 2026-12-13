@@ -498,6 +498,15 @@ then run the same command again. If a watcher is forcibly killed, remove the
 `gbatch-watch.lock` directory in that worktree's Git directory before restarting,
 only after confirming no watcher is running.
 
+Run `gbatch-watch --target dev` from the `main` worktree to update a local
+`dev` branch already checked out in its own clean worktree. Each pass rereads
+`.gbatch-branches.txt` from the `main` working tree and merges the committed
+tip of local `main`, then each listed local branch in order, into `dev`.
+Removing an entry stops future updates from that branch. Earlier merges remain
+in `dev`. Uncommitted edits on `main` stay in place. This mode never pushes.
+On conflict, resolve and commit the merge in the `dev` worktree, then restart
+the watcher from `main`.
+
 ## tmux restore commands
 
 The shared Bash/Zsh configuration defines `tsave-all` (`tsave --all`) and

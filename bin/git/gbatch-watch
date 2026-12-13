@@ -1,37 +1,62 @@
 #!/usr/bin/env bash
-# Keep an existing batch worktree up to date with local branches.
+# Keep an existing batch or dev worktree up to date with local branches.
 set -euo pipefail
 
 if [[ ${1:-} == -h || ${1:-} == --help ]]; then
   echo 'Usage: gbatch-watch [<local-branch>...]' >&2
+  echo '       gbatch-watch --target dev  (from main)' >&2
   exit 0
 fi
 
-batch_ref=$(git symbolic-ref --quiet HEAD) || {
+target=batch
+current_ref=$(git symbolic-ref --quiet HEAD || :)
+record=$(git rev-parse --show-toplevel)/.gbatch-branches.txt
+if [[ ${1:-} == --target ]]; then
+  if [[ $# != 2 || $2 != dev || $current_ref != refs/heads/main ]]; then
+    echo 'Run gbatch-watch --target dev from main.' >&2
+    exit 1
+  fi
+  target=dev
+  dev_tree=$(git for-each-ref --format='%(worktreepath)' refs/heads/dev)
+  if [[ -z $dev_tree ]]; then
+    echo 'Local dev must be checked out in a separate worktree.' >&2
+    exit 1
+  fi
+  cd -- "$dev_tree"
+elif [[ $current_ref != refs/heads/batch/* ]]; then
   echo 'Run gbatch-watch on a batch/* branch.' >&2
   exit 1
-}
-[[ $batch_ref == refs/heads/batch/* ]] || {
-  echo 'Run gbatch-watch on a batch/* branch.' >&2
-  exit 1
-}
-if (($# == 0)); then
-  root=$(git rev-parse --show-toplevel)
-  record=$root/.gbatch-branches.txt
-  set -- main
+fi
+
+read_record() {
+  local branch previous
+  branches=(main)
   while IFS= read -r branch || [[ -n $branch ]]; do
-    for previous in "$@"; do
+    for previous in "${branches[@]}"; do
       [[ $branch == "$previous" ]] && continue 2
     done
-    set -- "$@" "$branch"
+    branches+=("$branch")
   done < "$record"
+}
+
+validate_branches() {
+  local branch
+  for branch in "${branches[@]}"; do
+    git show-ref --verify --quiet "refs/heads/$branch" || {
+      echo "No such local branch: $branch" >&2
+      exit 1
+    }
+  done
+}
+
+if [[ $target == batch ]]; then
+  if (($#)); then
+    branches=("$@")
+  else
+    read_record
+  fi
+  validate_branches
 fi
-for branch in "$@"; do
-  git show-ref --verify --quiet "refs/heads/$branch" || {
-    echo "No such local branch: $branch" >&2
-    exit 1
-  }
-done
 
 git_dir=$(git rev-parse --absolute-git-dir)
 lock=$git_dir/gbatch-watch.lock
@@ -45,8 +70,16 @@ trap 'exit 143' TERM
 
 startup=true
 while :; do
+  if [[ $target == dev ]]; then
+    if [[ $(git symbolic-ref --quiet HEAD) != refs/heads/dev ]]; then
+      echo 'The target worktree must be on dev.' >&2
+      exit 1
+    fi
+    read_record
+    validate_branches
+  fi
   pass_head=$(git rev-parse HEAD)
-  for branch in "$@"; do
+  for branch in "${branches[@]}"; do
     if [[ -e $(git rev-parse --git-path MERGE_HEAD) ]]; then
       echo 'An existing merge must be resolved or aborted before watching.' >&2
       exit 1
@@ -64,15 +97,15 @@ while :; do
       fi
     fi
   done
-  if [[ $(git rev-parse HEAD) != "$pass_head" ]]; then
-    git push --no-follow-tags origin "HEAD:$batch_ref"
-  elif [[ $startup == true ]]; then
-    remote_tip=$(git ls-remote --refs origin "$batch_ref" | awk -v ref="$batch_ref" '$2 == ref {print $1}')
+  if [[ $target == batch && $(git rev-parse HEAD) != "$pass_head" ]]; then
+    git push --no-follow-tags origin "HEAD:$current_ref"
+  elif [[ $target == batch && $startup == true ]]; then
+    remote_tip=$(git ls-remote --refs origin "$current_ref" | awk -v ref="$current_ref" '$2 == ref {print $1}')
     if [[ -n $remote_tip && $remote_tip != "$pass_head" ]] &&
        git cat-file -e "$remote_tip^{commit}" 2>/dev/null &&
        git merge-base --is-ancestor "$remote_tip" "$pass_head"; then
       # Publish only if the remote still has the ancestor we inspected.
-      git push --no-follow-tags --force-with-lease="$batch_ref:$remote_tip" origin "$pass_head:$batch_ref"
+      git push --no-follow-tags --force-with-lease="$current_ref:$remote_tip" origin "$pass_head:$current_ref"
     fi
   fi
   startup=false
