@@ -139,7 +139,7 @@ first=$(frame)
 # Advancing the shared frame changes the cached row without rerendering.
 frames=('|' '/' '-' '\')
 for index in "${!frames[@]}"; do
-  tmux set-option -g @tmux_spinner_frame "$index"
+  tmux set-environment -gh TMUX_SPINNER_FRAME "$index"
   [[ $(frame) == *"2:beta ${frames[$index]} "* ]] || fail "cycle frame $index"
 done
 [[ $(bash "$ROOT/bin/tmux-bin/tmux-status-windows" --rows "$session" 62) == 2 ]] || fail 'busy wrapping'
@@ -197,17 +197,25 @@ def sync():
 clients = []
 try:
     tm("set-option", "-w", "-t", "test:2", "@agent_status", "working")
-    for _ in range(2):
+    tm("new-session", "-d", "-s", "quiet", "sleep 120")
+    tm("set-option", "-t", "quiet", "status-interval", "0")
+    tm("set-option", "-t", "quiet", "status-format[0]", "QUIET-STATUS-#{TMUX_SPINNER_FRAME}")
+    for session_name in ("test", "test", "quiet"):
         master, slave = pty.openpty()
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 120, 0, 0))
-        client = subprocess.Popen(["tmux", "attach-session", "-t", "test"],
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 120, 0, 0))
+        client = subprocess.Popen(["tmux", "attach-session", "-t", session_name],
                                   stdin=slave, stdout=slave, stderr=slave,
                                   env=dict(os.environ, TERM="xterm-256color"))
         os.close(slave)
         clients.append((master, client))
+    busy_fds = [fd for fd, _ in clients[:2]]
+    quiet_fd = clients[2][0]
     sync()
+    # Populate the visible pane once; later copies in the PTY are retransmissions.
+    tm("respawn-pane", "-k", "-t", "test:3",
+       "seq -w 1 28 | sed 's/^/STATIC-PANE-LINE-/' ; exec sleep 120")
     # Drain startup/reload redraws before timing steady-state frame changes.
-    def observe(seconds):
+    def observe(seconds, output=None):
         events = {fd: [] for fd, _ in clients}
         decoders = {fd: codecs.getincrementaldecoder("utf-8")("replace") for fd in events}
         end = time.monotonic() + seconds
@@ -216,6 +224,8 @@ try:
             for fd in ready:
                 text = decoders[fd].decode(os.read(fd, 65536))
                 text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+                if output is not None:
+                    output[fd] += text
                 # Match the busy label to exclude slashes in dates and pane paths.
                 for glyph in re.findall("2:beta ([" + re.escape(frames) + "]) ", text):
                     if not events[fd] or glyph != events[fd][-1][1]:
@@ -225,10 +235,18 @@ try:
     def reload():
         subprocess.run(["bash", root + "/bin/tmux-bin/treload"], check=True)
 
-    def check_cycle(label):
+    def check_cycle(label, check_redraw=False):
         observe(0.4)
-        for events in observe(2.0).values():
-            check_events(label, events)
+        output = {fd: "" for fd, _ in clients}
+        events = observe(2.0, output)
+        for fd in busy_fds:
+            check_events(label, events[fd])
+            if check_redraw:
+                lines = re.findall(r"STATIC-PANE-LINE-([0-9]{2})", output[fd])
+                assert not lines, (label, len(lines), "pane lines resent", len(set(lines)), "distinct")
+                print("PTY steady-state pane lines resent: 0")
+        if check_redraw:
+            assert "QUIET-STATUS-" not in output[quiet_fd], "idle session status refreshed"
 
     def check_events(label, events):
         assert 12 <= len(events) <= 19, ("unexpected frame count", label, len(events))
@@ -240,7 +258,16 @@ try:
         assert max(gaps) < 0.300, gaps
         print(f"PTY {label}: {len(events)} frames; spacing min/median/max "
               f"{min(gaps)*1000:.1f}/{statistics.median(gaps)*1000:.1f}/{max(gaps)*1000:.1f} ms")
-    check_cycle("config startup")
+    # Prove the line detector sees the pane on each attached terminal.
+    initial = {fd: "" for fd, _ in clients}
+    # An explicit redraw after resize makes all 28 markers visible to the probe.
+    observe(0.4)
+    for tty in tm("list-clients", "-F", "#{client_tty}").splitlines():
+        tm("refresh-client", "-t", tty)
+    observe(0.3, initial)
+    assert all(len(set(re.findall(r"STATIC-PANE-LINE-([0-9]{2})", initial[fd]))) == 28 for fd in busy_fds)
+    assert "QUIET-STATUS-" in initial[quiet_fd], "idle session status probe missing"
+    check_cycle("config startup", check_redraw=True)
     # Let an already-scheduled callback run with recursion disabled, leaving
     # the old started flag set, as on a server whose spinner has stopped.
     tick = tm("show-options", "-gqv", "@tmux_spinner_tick")
@@ -251,11 +278,11 @@ try:
     tm("set-option", "-g", "@tmux_spinner_tick", tick)
     tm("set-option", "-g", "@tmux_spinner_step", step)
     observe(0.2)
-    stopped = tm("show-options", "-gqv", "@tmux_spinner_frame")
+    stopped = tm("display-message", "-p", "#{TMUX_SPINNER_FRAME}")
     # Badge color changes may redraw the same stopped spinner glyph.
     assert all(glyph == frames[int(stopped)]
                for events in observe(0.3).values() for _, glyph in events), "spinner did not stop for recovery test"
-    assert tm("show-options", "-gqv", "@tmux_spinner_frame") == stopped
+    assert tm("display-message", "-p", "#{TMUX_SPINNER_FRAME}") == stopped
     reload()
     check_cycle("stopped recovery")
     for _ in range(5):
@@ -273,16 +300,16 @@ try:
     tm("set-option", "-w", "-t", "test:2", "@agent_status", "idle")
     sync()
     observe(0.2)
-    stopped = tm("show-options", "-gqv", "@tmux_spinner_frame")
+    stopped = tm("display-message", "-p", "#{TMUX_SPINNER_FRAME}")
     assert not any(observe(0.4).values()), "idle spinner output"
-    assert tm("show-options", "-gqv", "@tmux_spinner_frame") == stopped, "idle timer advanced"
+    assert tm("display-message", "-p", "#{TMUX_SPINNER_FRAME}") == stopped, "idle timer advanced"
     tm("detach-client", "-s", "test")
-    for _, client in clients:
+    for _, client in clients[:2]:
         client.wait(timeout=3)
     tm("set-option", "-w", "-t", "test:2", "@agent_status", "working")
-    stopped = tm("show-options", "-gqv", "@tmux_spinner_frame")
+    stopped = tm("display-message", "-p", "#{TMUX_SPINNER_FRAME}")
     time.sleep(0.3)
-    assert tm("show-options", "-gqv", "@tmux_spinner_frame") == stopped, "detached timer advanced"
+    assert tm("display-message", "-p", "#{TMUX_SPINNER_FRAME}") == stopped, "detached timer advanced"
 finally:
     for fd, client in clients:
         if client.poll() is None:
