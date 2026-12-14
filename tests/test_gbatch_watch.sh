@@ -160,14 +160,18 @@ echo staged >> file
 git add file
 echo unstaged >> file
 echo untouched > scratch
-printf 'feat/b\nmain\nfeat/b' > .gbatch-branches.txt
+printf 'feat/later\nfeat/b\nmain\nfeat/b' > .gbatch-branches.txt
 mkdir sub
 cd sub
 start --target dev
 wait_for contains 'watcher entered polling sleep'
+contains 'Warning: No such local branch: feat/later' || fail 'missing dev source not named in warning'
 dev_git() { git -C "$tmp/dev tree" "$@"; }
 [[ $(dev_git rev-parse HEAD^2) == $(git rev-parse feat/b) &&
    $(dev_git rev-parse HEAD~1^2) == "$main_head" ]] || fail 'dev merge order'
+git worktree add -qb feat/later "$tmp/later" "$main_head"
+git -C "$tmp/later" commit -q --allow-empty -m later
+wait_for dev_git merge-base --is-ancestor feat/later HEAD
 stop
 # Restart with unchanged tips and a remote dev behind local dev.
 start --target dev

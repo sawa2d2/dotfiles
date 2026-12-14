@@ -502,6 +502,8 @@ Run `gbatch-watch --target dev` from the `main` worktree to update a local
 `dev` branch already checked out in its own clean worktree. Each pass rereads
 `.gbatch-branches.txt` from the `main` working tree and merges the committed
 tip of local `main`, then each listed local branch in order, into `dev`.
+If a listed branch is missing, the watcher names it in a warning, continues
+with the other branches, and checks for it again on the next pass.
 Removing an entry stops future updates from that branch. Earlier merges remain
 in `dev`. Uncommitted edits on `main` stay in place. This mode never pushes.
 On conflict, resolve and commit the merge in the `dev` worktree, then restart

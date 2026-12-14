@@ -76,7 +76,6 @@ while :; do
       exit 1
     fi
     read_record
-    validate_branches
   fi
   pass_head=$(git rev-parse HEAD)
   for branch in "${branches[@]}"; do
@@ -87,6 +86,16 @@ while :; do
     if [[ -n $(git status --porcelain --untracked-files=normal) ]]; then
       echo 'Worktree has uncommitted changes; commit or remove them before watching.' >&2
       exit 1
+    fi
+    if [[ $target == dev && $branch != main ]]; then
+      git show-ref --exists "refs/heads/$branch" 2>/dev/null || {
+        if [[ $? != 2 ]]; then
+          echo "Cannot check local branch: $branch" >&2
+          exit 1
+        fi
+        echo "Warning: No such local branch: $branch; skipping this pass." >&2
+        continue
+      }
     fi
     commit=$(git rev-parse --verify "refs/heads/$branch^{commit}") || exit 1
     if ! git merge-base --is-ancestor "$commit" HEAD; then
