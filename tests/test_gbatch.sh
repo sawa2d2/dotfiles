@@ -4,6 +4,7 @@
 set -euo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+export PATH="$repo_root/bin/git:$PATH"
 gbatch="$repo_root/bin/git/gbatch"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
@@ -48,10 +49,11 @@ grep -q 'No such branch: nope' "$tmp/out" || fail 'unknown branch: message'
 [[ -z $(git branch --list 'batch/*') ]] || fail 'unknown branch: batch branch created'
 
 # --- Success: both branches merged in order, checklist printed.
-"$gbatch" feat/a feat/b > "$tmp/out" 2> /dev/null || fail 'gbatch failed'
+git seen create feat/a feat/b > "$tmp/out" 2> /dev/null || fail 'gbatch failed'
 wt=$(sed -n 's/^Batch worktree: //p' "$tmp/out")
-[[ $(cat "$wt/.gbatch-branches.txt") == $'feat/a\nfeat/b' ]] || fail 'requested branches not recorded in order'
-git -C "$wt" check-ignore -q .gbatch-branches.txt || fail 'branch list not ignored'
+[[ $(cat "$wt/.seen-branches.txt") == $'feat/a\nfeat/b' ]] || fail 'requested branches not recorded in order'
+[[ $(cat "$wt/.gbatch-branches.txt") == "$(cat "$wt/.seen-branches.txt")" ]] || fail 'legacy record missing'
+git -C "$wt" check-ignore -q .seen-branches.txt || fail 'branch list not ignored'
 [[ $wt == "$HOME"/worktrees/owner/repo/batch/[0-9]*-[0-9]* ]] || fail "unexpected path: $wt"
 [[ $(git -C "$wt" log --merges --format=%s main..) == "Merge branch 'feat/b' into batch/"*$'\n'"Merge branch 'feat/a' into batch/"* ]] ||
   fail 'merges'
@@ -69,7 +71,7 @@ feat/b
 echo dirty >> "$wt/file"
 if "$gbatch" --clean > "$tmp/out" 2>&1; then fail 'dirty worktree removed'; fi
 [[ -d $wt ]] || fail 'dirty worktree deleted'
-"$gbatch" --clean --force > "$tmp/out" 2>&1 || fail '--clean --force failed'
+git seen create --clean --force > "$tmp/out" 2>&1 || fail '--clean --force failed'
 [[ ! -e $wt && -z $(git branch --list 'batch/*') ]] || fail '--clean --force left batch'
 
 # --- Conflict: stops naming the branch and the worktree, which is kept.

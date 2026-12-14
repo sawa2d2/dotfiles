@@ -8,10 +8,12 @@ if [[ ${1:-} == -h || ${1:-} == --help ]]; then
   exit 0
 fi
 
-target=batch
+target='batch'
 current_ref=$(git symbolic-ref --quiet HEAD || :)
 push_refspec="HEAD:$current_ref"
-record=$(git rev-parse --show-toplevel)/.gbatch-branches.txt
+root=$(git rev-parse --show-toplevel)
+record=$root/.seen-branches.txt
+[[ -e $record || ! -e $root/.gbatch-branches.txt ]] || record=$root/.gbatch-branches.txt
 if [[ ${1:-} == --target ]]; then
   if [[ $# != 2 || $2 != dev || $current_ref != refs/heads/main ]]; then
     echo 'Run gbatch-watch --target dev from main.' >&2

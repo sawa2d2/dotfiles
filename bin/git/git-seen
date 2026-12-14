@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  echo 'Usage: git seen create <branch>... | create --clean [--force] | rebuild | watch' >&2
+}
+case ${1:-} in
+  create) shift; exec "$(dirname -- "${BASH_SOURCE[0]}")/gbatch" "$@" ;;
+  rebuild|watch) mode=$1; [[ $# == 1 ]] || { usage; exit 2; } ;;
+  -h|--help) usage; exit 0 ;;
+  *) usage; exit 2 ;;
+esac
+
+primary=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
+record=$primary/.seen-branches.txt
+git_dir=$(git -C "$primary" rev-parse --absolute-git-dir)
+lock=$git_dir/git-seen.lock
+mkdir "$lock" || { echo "Check for another git seen rebuild or watch before removing $lock." >&2; exit 1; }
+trap 'rmdir -- "$lock"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+read_sources() {
+  local branch tip
+  main=$(git rev-parse --verify 'refs/heads/main^{commit}')
+  branches=(main)
+  tips=("$main")
+  while IFS= read -r branch || [[ -n $branch ]]; do
+    if [[ $branch == seen ]] || ! git check-ref-format "refs/heads/$branch" ||
+       ! tip=$(git show-ref --verify --hash "refs/heads/$branch"); then
+      echo "Invalid or missing local source branch: $branch" >&2
+      exit 1
+    fi
+    branches+=("$branch")
+    tips+=("$tip")
+  done < "$record"
+}
+
+rebuild() {
+  local candidate=${tips[0]} tree next i target admin state changes
+  for ((i=1; i<${#branches[@]}; i++)); do
+    if git merge-base --is-ancestor "${tips[i]}" "$candidate"; then continue; fi
+    if ! tree=$(git merge-tree --write-tree "$candidate" "${tips[i]}"); then
+      printf 'Cannot merge %s into the candidate:\n%s\n' "${branches[i]}" "$tree" >&2
+      exit 1
+    fi
+    candidate=$(git commit-tree "$tree" -p "$candidate" -p "${tips[i]}" -m "Merge ${branches[i]} for seen")
+  done
+  tree=$(git rev-parse "$candidate^{tree}")
+  next=$candidate
+  if [[ -n $seen ]]; then
+    if [[ $(git rev-parse "$seen^{tree}") == "$tree" ]]; then return; fi
+    # The old tip is history only. Its tree must not enter the new merge.
+    next=$(git commit-tree "$tree" -p "$seen" -p "$candidate" -m 'Rebuild seen')
+  fi
+
+  target=
+  if [[ -n $seen ]]; then
+    target=$(git for-each-ref --format='%(worktreepath)' refs/heads/seen)
+  fi
+  if [[ -n $target ]]; then
+    admin=$(git -C "$target" rev-parse --absolute-git-dir)
+    for state in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply sequencer BISECT_START; do
+      if [[ -e $admin/$state ]]; then
+        echo "Git operation in progress in $target" >&2
+        exit 1
+      fi
+    done
+    changes=$(git -C "$target" status --porcelain --untracked-files=normal)
+    if [[ $(git -C "$target" symbolic-ref HEAD) != refs/heads/seen ||
+          $(git -C "$target" rev-parse HEAD) != "$seen" ||
+          -n $changes ]]; then
+      echo "Expected a clean seen worktree at $target" >&2
+      exit 1
+    fi
+    git -C "$target" merge --ff-only --no-squash --no-autostash --no-overwrite-ignore "$next"
+  else
+    git update-ref refs/heads/seen "$next" "$seen"
+  fi
+  seen=$next
+}
+
+previous=
+while :; do
+  read_sources
+  seen=$(git rev-parse --verify --quiet refs/heads/seen) || [[ $? == 1 ]]
+  sources=$(printf '%s\n' "${branches[@]}" "${tips[@]}")
+  if [[ "$sources $seen" != "$previous" ]]; then
+    old_seen=$seen
+    rebuild
+    if [[ $mode == rebuild ]]; then exit 0; fi
+    if [[ -z $previous || $old_seen != "$seen" ]]; then
+      git push --no-follow-tags origin "$seen:refs/heads/seen"
+    fi
+    previous="$sources $seen"
+  fi
+  sleep 3
+done

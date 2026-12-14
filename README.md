@@ -468,50 +468,66 @@ named `-p`). `dfm` and `dfu` accept only the optional leading `-p`.
 This convenience option does not change native `git diff -p`, which means
 patch output. The `diffplain` alias remains available.
 
-## Batch testing branches
+## Test branches with git seen
 
-`gbatch feat/a feat/b` creates a local `batch/<YYYYmmdd-HHMM>` branch from
-`main` in a new worktree (placed like `gwt`), enables `rerere` so resolved
-conflicts are reused when the batch is rebuilt, and merges the branches in
-order. It prints the worktree path and each branch's `Manual-check:` commit
-trailers as a checklist. The worktree's `.gbatch-branches.txt` records the
-requested branches in order, including when a merge conflicts. On a conflict it
-stops and leaves the worktree for resolution. After testing, squash-merge each
-branch with `gfinish` and run
-`gbatch --clean` (`--force` to discard changes) to remove batch worktrees and
-branches. `gbatch` leaves batch branches local. Never merge them into `main`.
+For a disposable test, run `git seen create feat/a feat/b`. It creates a
+local `batch/<YYYYmmdd-HHMM>` worktree from local `main` (placed like
+`gwt`), enables `rerere`, merges in argument order, and prints the path
+and each branch's `Manual-check:` trailers. On a conflict it keeps the
+worktree for manual resolution and prints the remaining branches. After
+testing, run `git seen create --clean` to remove batch worktrees and
+branches. Add `--force` to discard changes. The original `gbatch` creation
+and cleanup commands still work. Never merge a batch branch into `main`.
 
-Run `gbatch-merge` from the batch worktree to merge `main` and then the
-branches listed in `.gbatch-branches.txt`, in order. It stops on a merge error.
-Missing listed branches are skipped with a warning.
+For a persistent integration branch, put one local branch name per line in
+`.seen-branches.txt` at the root of the **primary worktree**. Run
+`git seen rebuild` from any worktree or subdirectory. It starts at the
+committed local `main` and integrates the listed local tips in order using
+`git merge-tree --write-tree` (Git 2.38+). An empty file selects only
+`main`. Removing a branch also removes its contribution unless another
+selected source contains it. A missing file, invalid source, or conflict
+stops the rebuild before it changes `seen`. Fix the list or the source
+branches and rerun.
 
-From an existing batch worktree, run `gbatch-watch` to watch `main` first and
-then the local branches in `.gbatch-branches.txt` in recorded order, skipping
-duplicates. The record must exist. To select branches explicitly, run
-`gbatch-watch main feat/a feat/b`. The watcher checks approximately every
-3 seconds. After a pass merges changes, it pushes the batch branch to
-`origin`. If the startup pass needs no merges, it pushes only when the existing
-remote batch branch is strictly behind the local branch. Stop it with Ctrl+C. The worktree
-must be clean, and only one watcher can run there. If a merge conflicts, the
-command exits and names the branch; resolve and commit the merge (or abort it),
-then run the same command again. If a watcher is forcibly killed, remove the
-`gbatch-watch.lock` directory in that worktree's Git directory before restarting,
-only after confirming no watcher is running.
+A successful rebuild creates or fast-forwards the local `seen` branch to the
+resulting tree. An identical tree keeps the current commit. If `seen` is
+checked out, updating it requires a clean worktree. Keep independent changes
+on a source branch because each rebuild derives the entire tree from the
+selected sources. Other worktrees' staged and unstaged files stay in place.
 
-Run `gbatch-watch --target dev` from the `main` worktree to update a local
-`dev` branch already checked out in its own clean worktree. Each pass rereads
-`.gbatch-branches.txt` from the `main` working tree and merges the committed
-tip of local `main`, then each listed local branch in order, into `dev`.
-If a listed branch is missing, the watcher names it in a warning, continues
-with the other branches, and checks for it again on the next pass.
-Removing an entry stops future updates from that branch. Earlier merges remain
-in `dev`. Uncommitted edits on `main` stay in place. After a complete pass
-advances `dev`, the watcher pushes it once to `refs/heads/dev` on `origin`.
-Unchanged passes skip the push, including at startup. A conflict stops the
-pass before publication.
-Resolve and commit the merge in the `dev` worktree, then restart the watcher
-from `main`. If the push is rejected, the watcher exits and preserves the
-remote history and the local merges.
+`git seen watch` runs the same rebuild at startup and polls every three
+seconds for changes to the primary list or local tips. It publishes `seen`
+to `origin/seen` at startup and after a rebuild advances the branch, using
+an ordinary fast-forward push. A conflict stops the watcher and preserves
+both target refs. A rejected push leaves the local result available. Inspect
+the remote history before restarting. Stop with Ctrl+C. Both commands share
+`git-seen.lock` in the primary worktree's Git directory. After a forced
+kill, remove the lock directory only after checking that neither command is
+running.
+
+### Migrating existing batch workflows
+
+Rename the primary worktree's `.gbatch-branches.txt` to `.seen-branches.txt`
+when switching to fixed `seen`. If both files exist, reconcile their contents
+first. Update tools that append or remove entries to use the new primary
+file. Switch any downstream checkout or publication job that follows `dev`
+to `seen` when ready. The legacy `gbatch-watch --target dev` still performs
+incremental merges into an existing clean `dev` worktree when run from
+`main`. It warns and skips missing branches, pushes completed changes to
+`origin/dev`, and skips unchanged passes, including at startup.
+
+Disposable batches have a separate, per-worktree `.seen-branches.txt` and
+a legacy `.gbatch-branches.txt` symlink for older readers. `gbatch-merge`
+and `gbatch-watch` read the new filename first and accept the old one when
+opening an existing batch. `gbatch-merge` merges incrementally and warns
+about missing branches. `gbatch-watch [<local-branch>...]` keeps its
+per-worktree `gbatch-watch.lock`, conflict diagnostics and publication of
+completed passes to the remote batch ref. Without arguments it starts with
+`main` and reads the batch list in order, skipping duplicates. On startup
+it can also publish a resolved local batch tip when the existing remote
+branch is strictly behind. Resolve and commit a batch
+conflict there before restarting. External batch recovery tools can
+continue to use these commands and the batch worktree's own list.
 
 ## tmux restore commands
 

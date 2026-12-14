@@ -3,7 +3,9 @@
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
-exec 3< "$root/.gbatch-branches.txt"
+record=$root/.seen-branches.txt
+[[ -e $record || ! -e $root/.gbatch-branches.txt ]] || record=$root/.gbatch-branches.txt
+exec 3< "$record"
 git merge --no-edit main
 while IFS= read -r branch <&3 || [[ -n $branch ]]; do
   if ! git rev-parse --verify --quiet "$branch^{commit}" > /dev/null; then

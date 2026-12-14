@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+tmp=$(mktemp -d)
+pid=
+cleanup() {
+  if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || :; wait "$pid" || :; fi
+  rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+export HOME="$tmp/home" GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.invalid \
+  GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@example.invalid PATH="$root/bin/git:$PATH"
+fail() { echo "FAIL: $*" >&2; cat "$tmp/log" >&2; exit 1; }
+rebuild() { git seen rebuild >"$tmp/log" 2>&1; }
+tip() { git rev-parse refs/heads/seen; }
+remote_tip() { git --git-dir="$tmp/origin" rev-parse --verify --quiet refs/heads/seen; }
+wait_published() {
+  local i
+  for ((i=0; i<100; i++)); do
+    if [[ $(remote_tip) == "$(tip)" && $(git rev-parse 'seen^{tree}') == "$1" ]]; then return; fi
+    sleep .1
+  done
+  fail 'watch did not publish expected tree'
+}
+
+git init -qb main "$tmp/main"
+cd "$tmp/main"
+git config core.excludesFile "$root/home/.git.d/.gitignore_global"
+git init -q --bare "$tmp/origin"
+git remote add origin "$tmp/origin"
+echo base > file
+git add file
+git commit -qm base
+for branch in a b; do
+  git worktree add -qb "$branch" "$tmp/$branch" main
+  echo "$branch" > "$tmp/$branch/$branch"
+  git -C "$tmp/$branch" add "$branch"
+  git -C "$tmp/$branch" commit -qm "$branch"
+done
+record=$tmp/main/.seen-branches.txt
+printf 'b\na' > "$record"
+echo dirty >> file
+git add file
+echo unstaged >> file
+cd "$tmp/a"
+echo wrong > .seen-branches.txt
+mkdir sub
+cd sub
+mv "$record" "$record.saved"
+if rebuild; then fail 'accepted missing primary list'; fi
+if git show-ref --verify --quiet refs/heads/seen; then fail 'created seen before checking list'; fi
+mv "$record.saved" "$record"
+rebuild || fail 'linked rebuild'
+[[ $(git rev-parse seen^2) == "$(git rev-parse a)" &&
+   $(git rev-parse seen~1^2) == "$(git rev-parse b)" ]] || fail 'list order'
+[[ $(git ls-tree --full-tree --name-only seen) == $'a\nb\nfile' ]] || fail 'initial tree'
+before=$(tip)
+rebuild || fail 'unchanged rebuild'
+[[ $(tip) == "$before" ]] || fail 'unchanged tree advanced'
+git worktree add -q "$tmp/target" seen
+echo a > "$record"
+rebuild || fail 'target removal'
+git merge-base --is-ancestor "$before" seen || fail 'rewrote seen history'
+[[ $(git rev-parse 'seen^{tree}') == "$(git rev-parse 'a^{tree}')" &&
+   -f $tmp/target/a && ! -e $tmp/target/b ]] || fail 'removed contents survived'
+before=$(tip)
+: > "$record"
+echo dirty >> "$tmp/target/a"
+if rebuild; then fail 'dirty target accepted'; fi
+[[ $(tip) == "$before" && $(tail -1 "$tmp/target/a") == dirty ]] || fail 'dirty target changed'
+git -C "$tmp/target" restore a
+echo b > "$record"
+echo b >> "$tmp/main/.git/info/exclude"
+echo precious > "$tmp/target/b"
+if rebuild; then fail 'ignored file overwritten'; fi
+[[ $(cat "$tmp/target/b") == precious && $(tip) == "$before" ]] || fail 'lost ignored file'
+rm "$tmp/target/b"
+for branch in a b; do
+  echo "$branch" > "$tmp/$branch/file"
+  git -C "$tmp/$branch" commit -qam conflict
+done
+printf 'b\na\n' > "$record"
+if rebuild; then fail 'conflict accepted'; fi
+grep -q 'Cannot merge a' "$tmp/log" || fail 'conflicting branch not named'
+[[ $(tip) == "$before" && -z $(git -C "$tmp/target" status --porcelain) ]] || fail 'partial conflict update'
+git tag tag-only main
+echo tag-only > "$record"
+if rebuild; then fail 'non-local branch accepted'; fi
+[[ $(tip) == "$before" ]] || fail 'invalid source updated seen'
+
+echo b > "$record"
+git seen watch > "$tmp/log" 2>&1 & pid=$!
+wait_published "$(git rev-parse 'b^{tree}')"
+published=$(tip)
+if (cd "$tmp/target" && git seen rebuild >/dev/null 2>&1); then fail 'concurrent rebuild accepted'; fi
+: > "$record"
+wait_published "$(git rev-parse 'main^{tree}')"
+git merge-base --is-ancestor "$published" seen || fail 'watch rewrote history'
+printf 'a\nb\n' > "$record"
+for ((i=0; i<100; i++)); do
+  kill -0 "$pid" 2>/dev/null || break
+  sleep .1
+done
+if kill -0 "$pid" 2>/dev/null; then fail 'watch did not exit after conflict'; fi
+if wait "$pid"; then fail 'watch accepted conflict'; fi
+pid=
+[[ $(tip) == "$(remote_tip)" && $(git rev-parse 'seen^{tree}') == "$(git rev-parse 'main^{tree}')" ]] || fail 'watch published partial tree'
+[[ $(git -C "$tmp/main" show :file) == $'base\ndirty' &&
+   $(cat "$tmp/main/file") == $'base\ndirty\nunstaged' ]] || fail 'primary changes lost'
+# A divergent remote rejects publication without losing either result.
+remote_before=$(remote_tip)
+independent=$(git --git-dir="$tmp/origin" commit-tree "$remote_before^{tree}" -p "$remote_before" -m independent)
+git --git-dir="$tmp/origin" update-ref refs/heads/seen "$independent" "$remote_before"
+echo b > "$record"
+if git seen watch > "$tmp/log" 2>&1; then fail 'divergent push accepted'; fi
+grep -q '\[rejected\]' "$tmp/log" || fail 'missing push rejection'
+[[ $(remote_tip) == "$independent" && $(git rev-parse 'seen^{tree}') == "$(git rev-parse 'b^{tree}')" ]] || fail 'lost remote or local result'
+echo 'PASS: git seen rebuild and watch'

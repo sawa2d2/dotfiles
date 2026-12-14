@@ -46,7 +46,7 @@ git branch feat/b
 git worktree add -qb batch/test "$tmp/batch" main
 cd "$tmp/batch"
 if "$watcher" > "$tmp/out" 2>&1; then fail 'missing record accepted'; fi
-contains '.gbatch-branches.txt' || fail 'missing record not named'
+contains '.seen-branches.txt' || fail 'missing record not named'
 # Explicit branches work without a record and exclude concurrent watchers.
 start main feat/a feat/b
 sleep .3
@@ -59,7 +59,7 @@ sleep 3.2
 [[ ! -e "$tmp/origin.git.calls" ]] || fail 'unchanged pass pushed'
 stop
 # Watch the recorded branches from a subdirectory, with main first.
-printf 'feat/b\nmain\nfeat/b\nfeat/a' > .gbatch-branches.txt
+printf 'feat/b\nmain\nfeat/b\nfeat/a' > .seen-branches.txt
 mkdir subdir
 cd "$tmp/repo"
 git commit -q --allow-empty -m advance-main
@@ -85,7 +85,7 @@ published=$(git rev-parse HEAD)
 batch_published() { [[ $(git --git-dir="$tmp/origin.git" rev-parse -q --verify refs/heads/batch/test) == "$published" ]]; }
 wait_for batch_published
 stop
-rm .gbatch-branches.txt
+rm .seen-branches.txt
 [[ $(git --git-dir="$tmp/origin.git" for-each-ref --format='%(refname)') == refs/heads/batch/test ]] || fail 'unexpected remote refs'
 [[ $(cat "$tmp/origin.git.calls") == push ]] || fail 'expected one push for all merges'
 # Dirty and pre-existing merges must not be touched.
