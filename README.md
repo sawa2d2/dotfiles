@@ -505,9 +505,13 @@ tip of local `main`, then each listed local branch in order, into `dev`.
 If a listed branch is missing, the watcher names it in a warning, continues
 with the other branches, and checks for it again on the next pass.
 Removing an entry stops future updates from that branch. Earlier merges remain
-in `dev`. Uncommitted edits on `main` stay in place. This mode never pushes.
-On conflict, resolve and commit the merge in the `dev` worktree, then restart
-the watcher from `main`.
+in `dev`. Uncommitted edits on `main` stay in place. After a complete pass
+advances `dev`, the watcher pushes it once to `refs/heads/dev` on `origin`.
+Unchanged passes skip the push, including at startup. A conflict stops the
+pass before publication.
+Resolve and commit the merge in the `dev` worktree, then restart the watcher
+from `main`. If the push is rejected, the watcher exits and preserves the
+remote history and the local merges.
 
 ## tmux restore commands
 

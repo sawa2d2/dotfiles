@@ -146,11 +146,17 @@ contains '[rejected]' || fail 'expected push rejection'
 if "$watcher" missing > "$tmp/out" 2>&1; then fail 'missing branch accepted'; fi
 cd "$tmp/repo"
 if "$watcher" main > "$tmp/out" 2>&1; then fail 'non-batch branch accepted'; fi
-# Dev reads the main worktree's live record and only mutates the dev worktree.
+# Dev reads the main worktree's live record and publishes completed passes.
 git switch -q main
 git worktree add -qb dev "$tmp/dev tree" main
 git push -q origin refs/heads/dev
 pushes_before_dev=$(wc -l < "$tmp/origin.git.calls")
+dev_git() { git -C "$tmp/dev tree" "$@"; }
+remote_dev() { git --git-dir="$tmp/origin.git" rev-parse refs/heads/dev; }
+check_dev_pushes() {
+  [[ $(wc -l < "$tmp/origin.git.calls") -eq $((pushes_before_dev + $1)) ]] || fail "expected $1 dev push attempts"
+}
+dev_published() { [[ $(remote_dev) == $(dev_git rev-parse HEAD) ]]; }
 git worktree add -qb feat/live "$tmp/a" main
 git worktree add -q "$tmp/b" feat/b
 git -C "$tmp/a" commit -q --allow-empty -m added
@@ -166,33 +172,65 @@ cd sub
 start --target dev
 wait_for contains 'watcher entered polling sleep'
 contains 'Warning: No such local branch: feat/later' || fail 'missing dev source not named in warning'
-dev_git() { git -C "$tmp/dev tree" "$@"; }
+check_dev_pushes 1
+dev_published || fail 'multi-merge pass did not publish dev'
 [[ $(dev_git rev-parse HEAD^2) == $(git rev-parse feat/b) &&
    $(dev_git rev-parse HEAD~1^2) == "$main_head" ]] || fail 'dev merge order'
 git worktree add -qb feat/later "$tmp/later" "$main_head"
 git -C "$tmp/later" commit -q --allow-empty -m later
 wait_for dev_git merge-base --is-ancestor feat/later HEAD
+wait_for dev_published
 stop
+check_dev_pushes 2
 # Restart with unchanged tips and a remote dev behind local dev.
+dev_git commit -q --allow-empty -m local-only
+last_published=$(remote_dev)
 start --target dev
-wait_for contains 'watcher entered polling sleep'
+two_polls() { [[ $(grep -c 'watcher entered polling sleep' "$tmp/out") -ge 2 ]]; }
+wait_for two_polls
+check_dev_pushes 2
+[[ $(remote_dev) == "$last_published" ]] || fail 'unchanged pass moved remote dev'
 printf 'feat/live\n' > ../.gbatch-branches.txt
 git -C "$tmp/b" commit -q --allow-empty -m removed
 wait_for dev_git merge-base --is-ancestor feat/live HEAD
 if dev_git merge-base --is-ancestor feat/b HEAD; then fail 'removed branch updated'; fi
+wait_for dev_published
+check_dev_pushes 3
+stop
+last_published=$(remote_dev)
 echo dev > "$tmp/dev tree/file"
 dev_git commit -qam dev-side
+printf 'feat/b\nfeat/live\n' > ../.gbatch-branches.txt
 echo conflict > "$tmp/a/file"
 git -C "$tmp/a" commit -qam source-side
+start --target dev
 wait_for watcher_exited
 if wait "$pid"; then fail 'dev conflict accepted'; fi
 pid=
 contains 'Merge of feat/live failed' || fail 'dev conflict not reported'
 [[ $(dev_git rev-parse MERGE_HEAD) == $(git rev-parse feat/live) &&
    -n $(dev_git ls-files --unmerged) ]] || fail 'dev conflict not preserved'
+dev_git merge-base --is-ancestor feat/b HEAD || fail 'missing clean merge before conflict'
+check_dev_pushes 3
+[[ $(remote_dev) == "$last_published" ]] || fail 'conflict moved remote dev'
+dev_git merge --abort
+# Create an independent remote commit and advance dev in a clean pass.
+remote_dev_tip=$(git --git-dir="$tmp/origin.git" commit-tree "$last_published^{tree}" -p "$last_published" -m remote-dev)
+git --git-dir="$tmp/origin.git" update-ref refs/heads/dev "$remote_dev_tip" "$last_published"
+printf 'feat/b\n' > ../.gbatch-branches.txt
+git -C "$tmp/b" commit -q --allow-empty -m advance-after-conflict
+start --target dev
+wait_for watcher_exited
+if wait "$pid"; then fail 'rejected dev push returned success'; fi
+pid=
+contains '[rejected]' || fail 'expected dev push rejection'
+dev_git merge-base --is-ancestor feat/b HEAD || fail 'missing local merge after rejection'
+check_dev_pushes 4
+[[ $(remote_dev) == "$remote_dev_tip" ]] || fail 'rejection changed remote history'
+[[ $(git --git-dir="$tmp/origin.git" for-each-ref --format='%(refname)') == $'refs/heads/batch/test\nrefs/heads/dev' ]] || fail 'unexpected remote refs after dev passes'
+[[ $(git --git-dir="$tmp/origin.git" rev-parse refs/heads/batch/test) == "$remote_tip" ]] || fail 'dev pass moved remote batch branch'
 cd ..
 [[ $(git symbolic-ref --short HEAD) == main && $(git rev-parse HEAD) == "$main_head" &&
    $(git show :file) == $'main\nstaged' && $(cat file) == $'main\nstaged\nunstaged' &&
    $(cat scratch) == untouched ]] || fail 'main edits changed'
-[[ $(wc -l < "$tmp/origin.git.calls") -eq $pushes_before_dev ]] || fail 'dev watcher pushed'
 echo 'PASS: gbatch-watch'

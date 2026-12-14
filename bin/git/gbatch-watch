@@ -10,6 +10,7 @@ fi
 
 target=batch
 current_ref=$(git symbolic-ref --quiet HEAD || :)
+push_refspec="HEAD:$current_ref"
 record=$(git rev-parse --show-toplevel)/.gbatch-branches.txt
 if [[ ${1:-} == --target ]]; then
   if [[ $# != 2 || $2 != dev || $current_ref != refs/heads/main ]]; then
@@ -17,6 +18,7 @@ if [[ ${1:-} == --target ]]; then
     exit 1
   fi
   target=dev
+  push_refspec=refs/heads/dev:refs/heads/dev
   dev_tree=$(git for-each-ref --format='%(worktreepath)' refs/heads/dev)
   if [[ -z $dev_tree ]]; then
     echo 'Local dev must be checked out in a separate worktree.' >&2
@@ -106,8 +108,8 @@ while :; do
       fi
     fi
   done
-  if [[ $target == batch && $(git rev-parse HEAD) != "$pass_head" ]]; then
-    git push --no-follow-tags origin "HEAD:$current_ref"
+  if [[ $(git rev-parse HEAD) != "$pass_head" ]]; then
+    git push --no-follow-tags origin "$push_refspec"
   elif [[ $target == batch && $startup == true ]]; then
     remote_tip=$(git ls-remote --refs origin "$current_ref" | awk -v ref="$current_ref" '$2 == ref {print $1}')
     if [[ -n $remote_tip && $remote_tip != "$pass_head" ]] &&
