@@ -86,13 +86,26 @@ grep -q 'Cannot merge a' "$tmp/log" || fail 'conflicting branch not named'
 git tag tag-only main
 echo tag-only > "$record"
 if rebuild; then fail 'non-local branch accepted'; fi
-[[ $(tip) == "$before" ]] || fail 'invalid source updated seen'
+[[ $(tip) == "$before" && $(cat "$record") == tag-only ]] || fail 'missing source changed seen or list'
+echo 'bad..name' > "$record"
+if git seen watch > "$tmp/log" 2>&1; then fail 'watch accepted invalid branch'; fi
+[[ $(cat "$record") == 'bad..name' ]] || fail 'watch removed invalid input'
 
-echo b > "$record"
+git branch keep.one b
+git branch keepXone main
+git branch keep-two main
+printf 'keep-two\nkeep.one\nkeepXone\nkeep.one' > "$record"
 git seen watch > "$tmp/log" 2>&1 & pid=$!
 wait_published "$(git rev-parse 'b^{tree}')"
 published=$(tip)
 if (cd "$tmp/target" && git seen rebuild >/dev/null 2>&1); then fail 'concurrent rebuild accepted'; fi
+git branch -D keep.one >/dev/null
+wait_published "$(git rev-parse 'main^{tree}')"
+printf 'keep-two\nkeepXone\n' > "$tmp/expected"
+cmp -s "$tmp/expected" "$record" || fail 'watch did not remove just the missing branch'
+git branch -f keepXone b
+wait_published "$(git rev-parse 'b^{tree}')"
+[[ $(grep -c '^Warning: .*keep\.one' "$tmp/log") == 1 ]] || fail 'expected one warning naming the missing branch'
 : > "$record"
 wait_published "$(git rev-parse 'main^{tree}')"
 git merge-base --is-ancestor "$published" seen || fail 'watch rewrote history'
