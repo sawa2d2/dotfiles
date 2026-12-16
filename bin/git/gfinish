@@ -2,12 +2,13 @@
 set -euo pipefail
 
 usage() {
-  echo 'Usage: gfinish [-y|--yes] [--offline] [-m <message> | -- <message...>]' >&2
+  echo 'Usage: gfinish [--worktree /absolute/root] [-y|--yes] [--offline] [-m <message> | -- <message...>]' >&2
   echo '  --offline  squash into the cached origin default branch locally; push nothing' >&2
 }
 
 assume_yes=false
 offline=false
+worktree=
 message=
 message_given=false
 while (($#)); do
@@ -15,6 +16,14 @@ while (($#)); do
   -y | --yes)
     assume_yes=true
     shift
+    ;;
+  --worktree)
+    if [[ -n $worktree || ${2:-} != /* ]]; then
+      usage
+      exit 2
+    fi
+    worktree=$2
+    shift 2
     ;;
   --offline)
     offline=true
@@ -79,6 +88,15 @@ write_squash_message() {
   [[ -s $file ]]
 }
 
+primary=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
+if [[ -n $worktree ]]; then
+  cd -- "$worktree"
+  if [[ $(git rev-parse --show-toplevel) != "$worktree" ||
+        $(git worktree list --porcelain | sed -n '1s/^worktree //p') != "$primary" ]]; then
+    echo "gfinish: expected the exact root of a worktree in this repository: $worktree" >&2
+    exit 1
+  fi
+fi
 feature=$(git symbolic-ref --quiet --short HEAD) || {
   echo "Not on a branch." >&2
   exit 1
@@ -189,7 +207,6 @@ fi
 # Fast-forward the local default branch when it only trails origin.
 # Never discard local commits or update a dirty default-branch worktree.
 # Offline, keep squashes from earlier offline runs that are still unpushed.
-primary=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
 current=$(git rev-parse --show-toplevel)
 default_worktree=$(git worktree list --porcelain | awk -v target="refs/heads/$default_branch" '
   /^worktree / { path = substr($0, 10) }
@@ -340,8 +357,9 @@ if [[ -n $old_name ]]; then
 fi
 git branch -D "$feature"
 
-if ! $offline && git ls-remote --exit-code --heads origin "$feature" > /dev/null 2>&1; then
-  if confirm "Delete remote branch origin/$feature?"; then
+if ! $offline; then
+  remaining_feature=$(git ls-remote --heads origin "refs/heads/$feature")
+  if [[ -n $remaining_feature ]] && confirm "Delete remote branch origin/$feature?"; then
     git push origin --delete "$feature"
   fi
 fi
@@ -349,7 +367,7 @@ fi
 # Delete the old name only when nothing on it could be lost: it is on origin,
 # is not the default branch, no other branch tracks it, and its tip is in the feature.
 if ! $offline && [[ -n $old_name ]]; then
-  old_ref=$(git ls-remote --heads origin "refs/heads/$old_name" 2> /dev/null || true)
+  old_ref=$(git ls-remote --heads origin "refs/heads/$old_name")
   old_sha=${old_ref%%[[:space:]]*}
   if [[ $upstream_remote != origin ]]; then
     echo "Kept $upstream_remote/$old_name (old name of $feature): not on origin."
@@ -377,6 +395,26 @@ if $offline; then
   fi
   echo "If origin/$default_branch moved meanwhile, run 'git pull --rebase origin $default_branch' on $default_branch before pushing."
 fi
+cd -- "$primary"
+if [[ -f .seen-branches.txt ]]; then
+  FEATURE="$feature" perl -Mwarnings=FATAL,all -i -ne 'print unless $_ eq "$ENV{FEATURE}\n" || $_ eq $ENV{FEATURE}' -- .seen-branches.txt
+fi
+# Match the repository even in a renamed clone. A directory name alone
+# must not opt another repository into executing this follow-up.
+origin_url=$(git config --default '' --get remote.origin.url)
+case ${origin_url%.git} in
+https://github.com/sawa2d2/private.d | git@github.com:sawa2d2/private.d | ssh://git@github.com/sawa2d2/private.d)
+  if $offline; then
+    printf 'Offline: after pushing, run: cd %q && bin/sync-workflow-gist %q\n' "$primary" "$result"
+  else
+    bin/sync-workflow-gist "$result" || {
+      sync_status=$?
+      printf 'gfinish: feature cleanup succeeded; retry the gist follow-up: cd %q && bin/sync-workflow-gist %q\n' "$primary" "$result" >&2
+      exit "$sync_status"
+    }
+  fi
+  ;;
+esac
 if [[ -n $plan_task ]]; then
   "$plan_helper" finish-success "$plan_task"
 fi

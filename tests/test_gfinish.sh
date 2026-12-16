@@ -13,7 +13,7 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.
 # section below sets it.
 unset AGENT_APPROVAL_DIR
 # Exercise optional-helper absence without consulting installed user state.
-export PATH=/usr/bin:/bin
+export PATH=/usr/bin:/bin GIT_ALLOW_PROTOCOL=file
 
 fail() {
   printf 'FAIL: %s\n--- output ---\n%s\n' "$1" "$(cat "$tmp/out" 2> /dev/null)" >&2
@@ -276,10 +276,24 @@ refused 'marker of the primary checkout'
 grep -qxF "gfinish: send A from a session in $tmp/linked wt, or A \"$tmp/linked wt\" from another session" "$tmp/out" ||
   fail 'feat/j: linked worktree not named'
 linked_marker=$approval_dir/$(printf %s "$tmp/linked wt" | sha256sum | cut -c1-64)
+cd "$tmp/repo"
+printf '.seen-branches.txt\n' >> .git/info/exclude
+printf 'feat/jj\nfeat/j\n\nfeat/j\nfeat/i' > .seen-branches.txt
+if AGENT_APPROVAL_DIR=$approval_dir "$gfinish" --worktree "$tmp/linked wt" -y > "$tmp/out" 2>&1; then
+  fail 'targeted finish accepted primary approval'
+fi
+grep -qF "send A from a session in $tmp/linked wt" "$tmp/out" || fail 'targeted finish did not check linked approval'
 touch "$linked_marker"
-AGENT_APPROVAL_DIR=$approval_dir "$gfinish" -y -m feat/j > "$tmp/out" 2>&1 || fail 'feat/j: approved gfinish failed'
+mkdir "$tmp/linked wt/subdir"
+git clone -q "$tmp/origin.git" "$tmp/unrelated"
+for invalid in "$tmp/linked wt/subdir" "$tmp/unrelated"; do
+  if AGENT_APPROVAL_DIR=$approval_dir "$gfinish" --worktree "$invalid" -y > "$tmp/out" 2>&1; then fail 'invalid target accepted'; fi
+  grep -q 'expected the exact root of a worktree in this repository' "$tmp/out" || fail 'invalid target not rejected'
+done
+AGENT_APPROVAL_DIR=$approval_dir "$gfinish" --worktree "$tmp/linked wt" -y -m feat/j > "$tmp/out" 2>&1 || fail 'feat/j: approved gfinish failed'
 cd "$tmp/repo"
 finished feat/j 1
+cmp .seen-branches.txt <(printf 'feat/jj\n\nfeat/i') || fail 'targeted finish changed other seen entries'
 [[ ! -e $linked_marker && -e $marker ]] || fail 'feat/j: wrong marker used up'
 
 # Conflicts retain the same linked-worktree approval for resolution and retry,
@@ -475,8 +489,34 @@ grep -qx 'Required default branch ref is unavailable: refs/remotes/origin/master
 [[ -e $marker && $(git rev-parse master) == "$before" && $(git branch --show-current) == feat/missing-cache ]] || fail 'offline: unresolved default changed state or consumed approval'
 
 # Optional plan protocol: receipt follows integration and precedes all cleanup.
-for scenario in success offline record-failure delete-failure completion-failure cancel conflict push-failure unbound binding-failure; do
+for scenario in success offline gist-failure record-failure delete-failure completion-failure cancel conflict push-failure unbound binding-failure; do
   setup "plan-$scenario"
+  if [[ $scenario != unbound ]]; then
+    private_url=https://github.com/sawa2d2/private.d.git
+    git config "url.$tmp/origin.git.insteadOf" "$private_url"
+    git remote set-url origin "$private_url"
+  else
+    mv "$tmp/repo" "$tmp/private.d"
+    cd "$tmp/private.d"
+  fi
+  plan_primary=$PWD
+  printf '.seen-branches.txt\n' >> .git/info/exclude
+  printf 'feat/plan-next\nfeat/plan\n' > .seen-branches.txt
+  mkdir bin
+  cat > bin/sync-workflow-gist << 'GIST_HELPER'
+#!/usr/bin/env bash
+set -eu
+[[ $# == 1 && $PWD == "$PLAN_PRIMARY" && $1 == "$(git rev-parse main)" ]]
+[[ ! -e $PLAN_LINKED && $(cat .seen-branches.txt) == feat/plan-next ]]
+[[ -z $(git ls-remote --heads origin refs/heads/feat/plan) ]]
+printf '%s\n' "$1" >> "$PLAN_GIST_LOG"
+[[ $PLAN_SCENARIO != gist-failure ]] || exit 42
+GIST_HELPER
+  chmod +x bin/sync-workflow-gist
+  git add bin/sync-workflow-gist
+  git commit -qm 'Add gist helper fixture'
+  git push -q origin main
+  export PLAN_PRIMARY=$plan_primary PLAN_GIST_LOG=$tmp/gist-calls
   git worktree add -qb feat/plan "$tmp/linked"
   cd "$tmp/linked"
   printf 'plan change\n' >> file
@@ -529,16 +569,18 @@ PLAN_HELPER
   case $scenario in
   offline)
     args+=(--offline)
-    git remote set-url origin "$tmp/missing.git"
+    git config --unset "url.$tmp/origin.git.insteadOf"
+    git config "url.$tmp/missing.git.insteadOf" "$private_url"
     ;;
+  gist-failure) expected_status=42 ;;
   record-failure) expected_status=6 ;;
   completion-failure) expected_status=7 ;;
   binding-failure) expected_status=1 ;;
   cancel) args=(-m plan) ;;
   conflict)
-    printf 'conflicting change\n' >> "$tmp/repo/file"
-    git -C "$tmp/repo" commit -qam conflict
-    git -C "$tmp/repo" push -q origin main
+    printf 'conflicting change\n' >> "$plan_primary/file"
+    git -C "$plan_primary" commit -qam conflict
+    git -C "$plan_primary" push -q origin main
     expected_status=1
     ;;
   delete-failure | push-failure)
@@ -555,14 +597,29 @@ REJECT
     ;;
   esac
   actual_status=0
-  PATH="$tmp/helper:$PATH" "$gfinish" "${args[@]}" <<< n > "$tmp/out" 2>&1 || actual_status=$?
+  cd "$plan_primary"
+  PATH="$tmp/helper:$PATH" "$gfinish" --worktree "$PLAN_LINKED" "${args[@]}" <<< n > "$tmp/out" 2>&1 || actual_status=$?
   [[ $actual_status == "$expected_status" ]] || fail "plan $scenario: exit $actual_status, expected $expected_status"
-  cd "$tmp/repo"
+  case $scenario in
+  success | completion-failure | gist-failure)
+    cmp "$PLAN_GIST_LOG" <(git rev-parse main) || fail "plan $scenario: expected one sync of integrated SHA"
+    ;;
+  *) [[ ! -e $PLAN_GIST_LOG ]] || fail "plan $scenario: unexpected gist sync" ;;
+  esac
+  case $scenario in
+  success | completion-failure | gist-failure | offline | unbound)
+    cmp .seen-branches.txt <(printf 'feat/plan-next\n') || fail "plan $scenario: stale seen entry"
+    ;;
+  *) cmp .seen-branches.txt <(printf 'feat/plan-next\nfeat/plan\n') || fail "plan $scenario: premature seen cleanup" ;;
+  esac
+  if [[ $scenario == offline ]]; then
+    grep -Fq "bin/sync-workflow-gist $(git rev-parse main)" "$tmp/out" || fail 'offline: missing deferred gist command'
+  fi
   case $scenario in
   success | offline)
     [[ -s $PLAN_RECEIPT && $(cat "$PLAN_RESULT") == completed ]] || fail "plan $scenario: receipt/completion missing"
     ;;
-  delete-failure | completion-failure)
+  delete-failure | completion-failure | gist-failure)
     [[ -s $PLAN_RECEIPT && ! -e $PLAN_RESULT && ! -e $PLAN_LINKED ]] || fail "plan $scenario: receipt lost or archived"
     ! git show-ref --verify --quiet refs/heads/feat/plan || fail "plan $scenario: local feature remains"
     grep -q 'plan receipt is recorded, but finalization failed' "$tmp/out" || fail "plan $scenario: receipt status missing"
@@ -588,4 +645,4 @@ REJECT
 done
 unset PLAN_LINKED PLAN_RESULT PLAN_RECEIPT PLAN_ORIGIN PLAN_SCENARIO PLAN_BASE
 
-echo 'PASS: gfinish messages, renamed branches, worktrees, agent approval, offline, default branches, and plan receipts'
+echo 'PASS: gfinish messages, renamed branches, worktree targeting, approval, offline, default branches, plan receipts, seen cleanup, and gist follow-up'
