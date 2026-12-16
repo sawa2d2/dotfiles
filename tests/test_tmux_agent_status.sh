@@ -71,6 +71,7 @@ if [ "$1" = action-web ] || [ "$1" = action ]; then
   exec "$HOME/bin/agent-task" "$@"
 fi
 [ "$#" -eq 1 ] && [ "$1" = actions-status ] || exit 2
+[ "${AGENT_CONFIG_ACTIONS_WORKSPACES:-}" = "${EXPECTED_WORKSPACES:-$HOME/cockpit-workspace}" ] || exit 2
 value=$(cat "$HOME/action-count")
 case "$value" in
   0) ;;
@@ -82,7 +83,7 @@ printf '2\n' > "$TMP/action-count"
 chmod +x "$TMP/bin/tmux" "$TMP/bin/agent-task" "$TMP/.local/bin/agent-task"
 export PATH="$TMP/bin:$PATH" HOME="$TMP"
 [[ :$PATH: != *":$HOME/.local/bin:"* ]] || fail 'installed fixture directory is on PATH'
-unset TMUX
+unset TMUX AGENT_CONFIG_ACTIONS_WORKSPACES EXPECTED_WORKSPACES
 ln -s "${TMUX_ACTION_TEST_CONFIG:-$ROOT/home/.tmux.conf}" "$TMP/.tmux.conf"
 # Supply a private palette even in a fresh checkout without generated files.
 THEME_VARIANT=teal
@@ -338,6 +339,10 @@ def tm(*args):
 count = Path(os.environ["HOME"]) / "action-count"
 tm("set-option", "-g", "default-terminal", "xterm-256color")
 for width in ((120,) if os.environ.get("TMUX_ACTION_POPUP_ONLY") == "1" else (80, 120)):
+    if width == 120:
+        workspaces = f"{count.parent}/first workspace:{count.parent}/second"
+        tm("set-environment", "-g", "AGENT_CONFIG_ACTIONS_WORKSPACES", workspaces)
+        tm("set-environment", "-g", "EXPECTED_WORKSPACES", workspaces)
     count.write_text("1\n")
     tm("new-session", "-d", "-s", "dense", "-x", str(width), "-y", "24",
        "-n", "w001", "printf '● 999999 pane history decoy\n'; exec sleep 120")
