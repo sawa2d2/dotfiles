@@ -1,2 +1,9 @@
 #!/usr/bin/env bash
-pwd -P | pbcopy
+current=$(pwd -P) || exit 1
+if [[ -n $HOME ]] && home=$(cd -P -- "$HOME" && pwd -P); then
+  case "$current" in
+    "$home") current='~' ;;
+    "$home"/*) current="~${current#"$home"}" ;;
+  esac
+fi
+printf '%s\n' "$current" | pbcopy
