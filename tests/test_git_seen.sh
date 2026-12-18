@@ -38,7 +38,7 @@ for branch in a b; do
   git -C "$tmp/$branch" commit -qm "$branch"
 done
 record=$tmp/main/.seen-branches.txt
-printf 'b\na' > "$record"
+printf 'b\n# paused branch\na' > "$record"
 echo dirty >> file
 git add file
 echo unstaged >> file
@@ -51,6 +51,7 @@ if rebuild; then fail 'accepted missing primary list'; fi
 if git show-ref --verify --quiet refs/heads/seen; then fail 'created seen before checking list'; fi
 mv "$record.saved" "$record"
 rebuild || fail 'linked rebuild'
+[[ $(cat "$record") == $'b\n# paused branch\na' ]] || fail 'rebuild changed comments'
 [[ $(git rev-parse seen^2) == "$(git rev-parse a)" &&
    $(git rev-parse seen~1^2) == "$(git rev-parse b)" ]] || fail 'list order'
 [[ $(git ls-tree --full-tree --name-only seen) == $'a\nb\nfile' ]] || fail 'initial tree'
@@ -94,14 +95,14 @@ if git seen watch > "$tmp/log" 2>&1; then fail 'watch accepted invalid branch'; 
 git branch keep.one b
 git branch keepXone main
 git branch keep-two main
-printf 'keep-two\nkeep.one\nkeepXone\nkeep.one' > "$record"
+printf 'keep-two\n#paused\nkeep.one\nkeepXone\nkeep.one' > "$record"
 git seen watch > "$tmp/log" 2>&1 & pid=$!
 wait_published "$(git rev-parse 'b^{tree}')"
 published=$(tip)
 if (cd "$tmp/target" && git seen rebuild >/dev/null 2>&1); then fail 'concurrent rebuild accepted'; fi
 git branch -D keep.one >/dev/null
 wait_published "$(git rev-parse 'main^{tree}')"
-printf 'keep-two\nkeepXone\n' > "$tmp/expected"
+printf 'keep-two\n#paused\nkeepXone\n' > "$tmp/expected"
 cmp -s "$tmp/expected" "$record" || fail 'watch did not remove just the missing branch'
 git branch -f keepXone b
 wait_published "$(git rev-parse 'b^{tree}')"

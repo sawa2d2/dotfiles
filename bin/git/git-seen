@@ -70,6 +70,7 @@ while :; do
   branches=(main)
   tips=("$main")
   while IFS= read -r branch || [[ -n $branch ]]; do
+    [[ $branch == '#'* ]] && continue
     ref=refs/heads/$branch
     if [[ $branch == seen ]] || ! git check-ref-format "$ref"; then
       echo "Invalid local source branch: $branch" >&2
