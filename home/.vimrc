@@ -285,6 +285,18 @@ nmap <C-w><right> <C-w>>
 nmap <C-w><up> <C-w>+
 nmap <C-w><down> <C-w>-
 
+function! s:ToggleWindowZoom() abort
+    if exists('t:zoom_restore')
+        execute t:zoom_restore
+        unlet t:zoom_restore
+    else
+        let t:zoom_restore = winrestcmd()
+        resize
+        vertical resize
+    endif
+endfunction
+nnoremap <silent> <C-w>z :<C-u>call <SID>ToggleWindowZoom()<CR>
+
 " Move the nearest split border with Alt/Option + hjkl.
 " Keep the movement direction consistent regardless of which pane has focus.
 function! DotfilesMoveSplitBorder(direction) abort
