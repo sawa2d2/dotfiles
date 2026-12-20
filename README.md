@@ -480,7 +480,10 @@ branches. Add `--force` to discard changes. The original `gbatch` creation
 and cleanup commands still work. Never merge a batch branch into `main`.
 
 For a persistent integration branch, put one local branch name per line in
-`.seen-branches.txt` at the root of the **primary worktree**. Run
+`.seen-branches.txt` at the root of the **primary worktree**. Branch lists ignore
+blank lines and leading or trailing spaces and tabs. Whitespace inside a
+branch name is invalid. In the primary list, a line whose first nonblank
+character is `#` is a comment. Run
 `git seen rebuild` from any worktree or subdirectory. It starts at the
 committed local `main` and integrates the listed local tips in order using
 `git merge-tree --write-tree` (Git 2.38+). An empty file selects only

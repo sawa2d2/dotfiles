@@ -26,12 +26,13 @@ git switch -q feat/b
 printf 'b\n' > b
 git add b
 git commit -qm b
-printf 'feat/a\nmissing\nfeat/b\n' > "$tmp/batch/.seen-branches.txt"
+printf ' feat/a\t\n \t\nmissing\n\tfeat/b ' > "$tmp/batch/.seen-branches.txt"
 printf 'wrong-list\n' > "$tmp/batch/.gbatch-branches.txt"
 mkdir "$tmp/batch/subdir"
 cd "$tmp/batch/subdir"
 "$merge" > "$tmp/out" 2> "$tmp/err" || fail 'linked worktree merge failed'
 grep -q 'missing' "$tmp/err" || fail 'missing branch warning not on stderr'
+[[ $(grep -c '^Warning: branch not found' "$tmp/err") == 1 ]] || fail 'unexpected warning for a blank entry'
 for branch in main feat/a feat/b; do
   git merge-base --is-ancestor "$branch" HEAD || fail "$branch not merged"
 done

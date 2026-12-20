@@ -59,7 +59,7 @@ sleep 3.2
 [[ ! -e "$tmp/origin.git.calls" ]] || fail 'unchanged pass pushed'
 stop
 # Watch the recorded branches from a subdirectory, with main first.
-printf 'feat/b\nmain\nfeat/b\nfeat/a' > .seen-branches.txt
+printf '\tfeat/b \n \t\nmain\nfeat/b\n feat/a\t' > .seen-branches.txt
 mkdir subdir
 cd "$tmp/repo"
 git commit -q --allow-empty -m advance-main

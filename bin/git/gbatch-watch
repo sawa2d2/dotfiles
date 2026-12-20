@@ -35,7 +35,8 @@ fi
 read_record() {
   local branch previous
   branches=(main)
-  while IFS= read -r branch || [[ -n $branch ]]; do
+  while IFS=$' \t' read -r branch || [[ -n $branch ]]; do
+    [[ -z $branch ]] && continue
     for previous in "${branches[@]}"; do
       [[ $branch == "$previous" ]] && continue 2
     done

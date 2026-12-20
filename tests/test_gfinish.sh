@@ -278,7 +278,7 @@ grep -qxF "gfinish: send A from a session in $tmp/linked wt, or A \"$tmp/linked 
 linked_marker=$approval_dir/$(printf %s "$tmp/linked wt" | sha256sum | cut -c1-64)
 cd "$tmp/repo"
 printf '.seen-branches.txt\n' >> .git/info/exclude
-printf 'feat/jj\nfeat/j\n\nfeat/j\nfeat/i' > .seen-branches.txt
+printf ' feat/jj\t\n\tfeat/j \n \t\n feat/j\t\nfeat/i' > .seen-branches.txt
 if AGENT_APPROVAL_DIR=$approval_dir "$gfinish" --worktree "$tmp/linked wt" -y > "$tmp/out" 2>&1; then
   fail 'targeted finish accepted primary approval'
 fi
@@ -293,7 +293,7 @@ done
 AGENT_APPROVAL_DIR=$approval_dir "$gfinish" --worktree "$tmp/linked wt" -y -m feat/j > "$tmp/out" 2>&1 || fail 'feat/j: approved gfinish failed'
 cd "$tmp/repo"
 finished feat/j 1
-cmp .seen-branches.txt <(printf 'feat/jj\n\nfeat/i') || fail 'targeted finish changed other seen entries'
+cmp .seen-branches.txt <(printf ' feat/jj\t\n \t\nfeat/i') || fail 'targeted finish changed other seen entries'
 [[ ! -e $linked_marker && -e $marker ]] || fail 'feat/j: wrong marker used up'
 
 # Conflicts retain the same linked-worktree approval for resolution and retry,

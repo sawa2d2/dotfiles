@@ -69,8 +69,8 @@ while :; do
   main=$(git rev-parse --verify 'refs/heads/main^{commit}')
   branches=(main)
   tips=("$main")
-  while IFS= read -r branch || [[ -n $branch ]]; do
-    [[ $branch == '#'* ]] && continue
+  while IFS=$' \t' read -r branch || [[ -n $branch ]]; do
+    [[ -z $branch || $branch == '#'* ]] && continue
     ref=refs/heads/$branch
     if [[ $branch == seen ]] || ! git check-ref-format "$ref"; then
       echo "Invalid local source branch: $branch" >&2
@@ -82,7 +82,7 @@ while :; do
         git show-ref --exists "$ref" 2>/dev/null || ref_error=$?
       fi
       if [[ $ref_error == 2 ]]; then
-        BRANCH="$branch" perl -Mwarnings=FATAL,all -i -ne 'print unless $_ eq "$ENV{BRANCH}\n" || $_ eq $ENV{BRANCH}' -- "$record"
+        BRANCH="$branch" perl -Mwarnings=FATAL,all -i -ne 'print unless /^[ \t]*\Q$ENV{BRANCH}\E[ \t]*$/' -- "$record"
         echo "Warning: Removed missing local source branch: $branch" >&2
         continue 2
       fi

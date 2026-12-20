@@ -397,7 +397,7 @@ if $offline; then
 fi
 cd -- "$primary"
 if [[ -f .seen-branches.txt ]]; then
-  FEATURE="$feature" perl -Mwarnings=FATAL,all -i -ne 'print unless $_ eq "$ENV{FEATURE}\n" || $_ eq $ENV{FEATURE}' -- .seen-branches.txt
+  FEATURE="$feature" perl -Mwarnings=FATAL,all -i -ne 'print unless /^[ \t]*\Q$ENV{FEATURE}\E[ \t]*$/' -- .seen-branches.txt
 fi
 # Match the repository even in a renamed clone. A directory name alone
 # must not opt another repository into executing this follow-up.
