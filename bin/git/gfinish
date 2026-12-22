@@ -2,12 +2,14 @@
 set -euo pipefail
 
 usage() {
-  echo 'Usage: gfinish [--worktree /absolute/root] [-y|--yes] [--offline] [-m <message> | -- <message...>]' >&2
+  echo 'Usage: gfinish [--worktree /absolute/root] [-y|--yes] [--offline | --auto] [-m <message> | -- <message...>]' >&2
+  echo '  --auto     require agent-task verified automatic integration; never use an A marker' >&2
   echo '  --offline  squash into the cached origin default branch locally; push nothing' >&2
 }
 
 assume_yes=false
 offline=false
+auto=false
 worktree=
 message=
 message_given=false
@@ -24,6 +26,10 @@ while (($#)); do
     fi
     worktree=$2
     shift 2
+    ;;
+  --auto)
+    auto=true
+    shift
     ;;
   --offline)
     offline=true
@@ -62,6 +68,7 @@ while (($#)); do
     ;;
   esac
 done
+if $auto && $offline; then usage; exit 2; fi
 
 confirm() {
   if $assume_yes; then return 0; fi
@@ -130,7 +137,12 @@ fi
 # another session works on. Only a detected merge conflict retains the marker
 # for resolution and retry within its original expiry.
 approval_marker=
-if [[ -n ${AGENT_APPROVAL_DIR:-} ]]; then
+if $auto; then
+  if ! command -v agent-task > /dev/null; then
+    echo "gfinish: --auto requires the matching agent-task integration gate" >&2
+    exit 1
+  fi
+elif [[ -n ${AGENT_APPROVAL_DIR:-} ]]; then
   approval_top=$(realpath -- "$(git rev-parse --show-toplevel)")
   approval_marker=$AGENT_APPROVAL_DIR/$(printf %s "$approval_top" | sha256sum | cut -c1-64)
   if [[ -z $(find "$approval_marker" -maxdepth 0 -mmin -60 2> /dev/null) ]]; then
@@ -139,6 +151,25 @@ if [[ -n ${AGENT_APPROVAL_DIR:-} ]]; then
     exit 1
   fi
 fi
+
+# All finalizers share one repository lock. A busy or interrupted finalizer
+# is never replayed concurrently; retry only after checking its result.
+finish_lock=$(git rev-parse --path-format=absolute --git-common-dir)/gfinish.lock
+# Auto jobs wait for their turn, then fetch and validate against the new base.
+# Never break a stale lock automatically.
+waited=0
+until mkdir -- "$finish_lock" 2>/dev/null; do
+  if ! $auto || [[ ! -d $finish_lock ]] || ((waited >= 2400)); then
+    echo "gfinish: another finalization is in progress or its lock needs reconciliation: $finish_lock" >&2
+    exit 1
+  fi
+  if ((waited == 0)); then echo "gfinish: waiting for repository integration lock"; fi
+  sleep 3
+  waited=$((waited + 3))
+done
+trap 'rmdir -- "$finish_lock"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Resolve origin's advertised default online; offline, use only its cached HEAD.
 if $offline; then
@@ -263,8 +294,9 @@ if [[ -n $plan_helper ]]; then
   }
 fi
 old_default=$(git rev-parse "$default_branch")
+feature_tip=$(git rev-parse "$feature")
 merge_status=0
-merged=$(git merge-tree --write-tree --name-only "$old_default" "$feature") || merge_status=$?
+merged=$(git merge-tree --write-tree --name-only "$old_default" "$feature_tip") || merge_status=$?
 # merge-tree returns 1 for conflicts; other failures still consume approval.
 if [[ -n $approval_marker && $merge_status != 1 ]]; then
   rm -f -- "$approval_marker"
@@ -283,6 +315,7 @@ plan_recorded=false
 finish_exit() {
   local exit_status=$?
   rm -f -- "$message_file"
+  if [[ -n $finish_lock ]]; then rmdir -- "$finish_lock"; fi
   if ((exit_status != 0)) && $plan_recorded; then
     echo "gfinish: squash $result is integrated into refs/heads/$default_branch; plan receipt is recorded, but finalization failed." >&2
     echo "gfinish: inspect remaining feature cleanup; recover plan archival without merging again:" >&2
@@ -297,14 +330,45 @@ if ! write_squash_message "$message_file"; then
 fi
 result=$(git commit-tree "${merged%%$'\n'*}" -p "$old_default" -F "$message_file")
 
+if $auto; then
+  if [[ -z $plan_task ]]; then
+    echo 'gfinish: --auto requires a bound plan task' >&2
+    exit 1
+  fi
+  "$plan_helper" auto-check "refs/heads/$default_branch" "$old_default" "$feature_tip" "$result"
+  # Do not land a previously tested tree on a different base or with a changed
+  # feature. The ordinary non-force push also rejects a remote advancement.
+  remote_current=$(git ls-remote --heads origin "refs/heads/$default_branch")
+  if [[ ${remote_current%%[[:space:]]*} != "$old_default" ||
+        $(git rev-parse "$default_branch") != "$old_default" ||
+        $(git rev-parse HEAD) != "$feature_tip" ||
+        $(git symbolic-ref --quiet --short HEAD) != "$feature" ||
+        -n $(git status --porcelain) ]] ||
+     [[ -n $default_worktree && -n $(git -C "$default_worktree" status --porcelain) ]]; then
+    echo 'gfinish: integration became stale; retry against the current base' >&2
+    exit 1
+  fi
+  # Publish the tested SHA first; a rejected non-force push must not leave
+  # local main ahead and block every queued task.
+  git push origin "$result:refs/heads/$default_branch"
+fi
+
 # Advance the default branch: fast-forward its worktree, or move the ref
 # (only if it still points where it did) when nothing has it checked out.
-if [[ -n $default_worktree ]]; then
-  git -C "$default_worktree" merge --ff-only "$result"
-else
-  git update-ref "refs/heads/$default_branch" "$result" "$old_default"
+advance_default() {
+  if [[ -n $default_worktree ]]; then
+    git -C "$default_worktree" merge --ff-only "$result"
+  else
+    git update-ref "refs/heads/$default_branch" "$result" "$old_default"
+  fi
+}
+if ! advance_default; then
+  if $auto; then
+    echo "gfinish: origin accepted $result but local default update failed; reconcile that exact commit and record the receipt, do not merge again" >&2
+  fi
+  exit 1
 fi
-if ! $offline; then
+if ! $offline && ! $auto; then
   git push origin "$default_branch"
 fi
 
@@ -320,6 +384,11 @@ if [[ -n $plan_task ]]; then
     printf '  agent-task finish-record %q %q %q\n' "$plan_task" "refs/heads/$default_branch" "$result" >&2
     exit "$record_status"
   fi
+fi
+
+if $auto && [[ $(git rev-parse "$feature") != "$feature_tip" || -n $(git status --porcelain) ]]; then
+  echo 'gfinish: feature changed after publication; preserve it for receipt-only recovery' >&2
+  exit 1
 fi
 
 if [[ $current == "$primary" ]]; then
@@ -360,7 +429,11 @@ git branch -D "$feature"
 if ! $offline; then
   remaining_feature=$(git ls-remote --heads origin "refs/heads/$feature")
   if [[ -n $remaining_feature ]] && confirm "Delete remote branch origin/$feature?"; then
-    git push origin --delete "$feature"
+    if $auto; then
+      git push --force-with-lease="refs/heads/$feature:$feature_tip" origin --delete "$feature"
+    else
+      git push origin --delete "$feature"
+    fi
   fi
 fi
 
@@ -415,6 +488,10 @@ https://github.com/sawa2d2/private.d | git@github.com:sawa2d2/private.d | ssh://
   fi
   ;;
 esac
+# The receipt and Git cleanup are durable. Release before the completion helper
+# can close this Worker pane and terminate this process.
+rmdir -- "$finish_lock"
+finish_lock=
 if [[ -n $plan_task ]]; then
   "$plan_helper" finish-success "$plan_task"
 fi
