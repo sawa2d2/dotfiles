@@ -4,6 +4,7 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 tmp=$(mktemp -d)
 pid=
 cleanup() {
+  rm -f "$tmp/hold" "$tmp/pause"
   if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || :; wait "$pid" || :; fi
   rm -rf -- "$tmp"
 }
@@ -98,10 +99,73 @@ git branch keep.one b
 git branch keepXone main
 git branch keep-two main
 printf ' keep-two\t\n  #paused\n\tkeep.one \n \t\nkeepXone\n keep.one\t' > "$record"
-git seen watch > "$tmp/log" 2>&1 & pid=$!
+# Hold the first push and the wait after one unchanged poll.
+wait_for_marker() {
+  local i
+  for ((i=0; i<100; i++)); do
+    [[ -f $tmp/$1 ]] && return
+    sleep .1
+  done
+  fail "watch did not reach $1"
+}
+REAL_SLEEP=$(command -v sleep)
+export SEEN_TEST_DIR=$tmp REAL_SLEEP
+mkdir "$tmp/bin"
+cat > "$tmp/bin/sleep" <<'EOF'
+#!/bin/sh
+if [ "$1" = 3 ]; then
+  if [ -f "$SEEN_TEST_DIR/rebuilding" ]; then
+    echo retry >> "$SEEN_TEST_DIR/retries"
+  elif [ -f "$SEEN_TEST_DIR/polled" ]; then
+    touch "$SEEN_TEST_DIR/idle"
+    while [ -e "$SEEN_TEST_DIR/pause" ]; do "$REAL_SLEEP" .05; done
+  fi
+  touch "$SEEN_TEST_DIR/polled"
+  exec "$REAL_SLEEP" .3
+fi
+exec "$REAL_SLEEP" "$@"
+EOF
+cat > "$tmp/main/.git/hooks/pre-push" <<'EOF'
+#!/bin/sh
+touch "$SEEN_TEST_DIR/pushing"
+while [ -e "$SEEN_TEST_DIR/hold" ]; do "$REAL_SLEEP" .05; done
+EOF
+chmod +x "$tmp/bin/sleep" "$tmp/main/.git/hooks/pre-push"
+touch "$tmp/hold" "$tmp/pause"
+PATH="$tmp/bin:$PATH" git seen watch > "$tmp/log" 2>&1 & pid=$!
+wait_for_marker pushing
+if git -C "$tmp/target" seen rebuild >"$tmp/busy" 2>&1; then fail 'rebuild accepted during push'; fi
+rm "$tmp/hold"
 wait_published "$(git rev-parse 'b^{tree}')"
 published=$(tip)
-if (cd "$tmp/target" && git seen rebuild >/dev/null 2>&1); then fail 'concurrent rebuild accepted'; fi
+
+wait_for_marker idle
+# Keep the manual rebuild inside git merge across two watch polls.
+cat > "$tmp/main/.git/hooks/post-merge" <<'EOF'
+#!/bin/sh
+cd "$SEEN_TEST_DIR" || exit 1
+[ -f pause ] || exit 0
+touch rebuilding
+rm pause
+for i in $(seq 1 60); do
+  [ -f retries ] && [ "$(wc -l < retries)" -ge 2 ] && break
+  "$REAL_SLEEP" .05
+done
+rm rebuilding
+EOF
+chmod +x "$tmp/main/.git/hooks/post-merge"
+git branch -f keep.one main
+git -C "$tmp/target" seen rebuild >"$tmp/rebuild" 2>&1 || { cat "$tmp/rebuild"; fail 'idle rebuild blocked'; }
+[[ $(tip) != "$published" && $(remote_tip) == "$published" ]] || fail 'idle rebuild did not advance only local seen'
+grep -q 'update in progress' "$tmp/busy" || fail 'unclear contention'
+[[ $(grep -c 'seen is current' "$tmp/log") == 1 ]] || fail 'expected one idle message'
+kill -0 "$pid" 2>/dev/null || fail 'watch exited during manual rebuild'
+[[ -f $tmp/retries && $(wc -l < "$tmp/retries") -ge 2 ]] || fail 'watch did not retry'
+[[ $(grep -c 'retrying' "$tmp/log") == 1 ]] || fail 'expected one contention message'
+if grep -q 'mkdir:' "$tmp/log"; then fail 'repeated mkdir diagnostic'; fi
+wait_published "$(git rev-parse 'main^{tree}')"
+git branch -f keep.one b
+wait_published "$(git rev-parse 'b^{tree}')"
 git branch -D keep.one >/dev/null
 wait_published "$(git rev-parse 'main^{tree}')"
 printf ' keep-two\t\n  #paused\n \t\nkeepXone\n' > "$tmp/expected"

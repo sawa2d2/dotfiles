@@ -500,11 +500,17 @@ selected sources. Other worktrees' staged and unstaged files stay in place.
 
 `git seen watch` runs the same rebuild at startup and polls every three
 seconds for changes to the primary list or local tips. It publishes `seen`
-to `origin/seen` at startup and after a rebuild advances the branch, using
-an ordinary fast-forward push. A conflict stops the watcher and preserves
-both target refs. A rejected push leaves the local result available. Inspect
-the remote history before restarting. Stop with Ctrl+C. Both commands share
-`git-seen.lock` in the primary worktree's Git directory. After a forced
+to `origin/seen` at startup and whenever the rebuilt tip differs from the
+last tip published by this watcher, using an ordinary fast-forward push.
+A conflict stops the watcher and preserves both target refs. A rejected
+push leaves the local result available. Inspect the remote history before
+restarting. Stop with Ctrl+C. Both commands share
+`git-seen.lock` in the primary worktree's Git directory from reading inputs
+through any push. If the lock is busy, `rebuild` fails immediately. The
+watcher reports contention once and retries every three seconds until it
+can read the inputs again. It releases the lock before waiting, so you
+can run `git seen rebuild` then.
+It reports the current tip once and stays quiet on unchanged polls. After a forced
 kill, remove the lock directory only after checking that neither command is
 running.
 
