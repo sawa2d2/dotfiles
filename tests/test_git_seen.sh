@@ -84,6 +84,8 @@ done
 printf 'b\na\n' > "$record"
 if rebuild; then fail 'conflict accepted'; fi
 grep -q 'Cannot merge a' "$tmp/log" || fail 'conflicting branch not named'
+grep -q "Seen source: a $(git rev-parse a)" "$tmp/log" || fail 'missing exact conflict source'
+grep -q "Seen conflict: .* a $(git rev-parse a)" "$tmp/main/.git/git-seen-conflict" || fail 'missing repository conflict observation'
 [[ $(tip) == "$before" && -z $(git -C "$tmp/target" status --porcelain) ]] || fail 'partial conflict update'
 git tag tag-only main
 echo tag-only > "$record"
@@ -130,13 +132,27 @@ cat > "$tmp/main/.git/hooks/pre-push" <<'EOF'
 touch "$SEEN_TEST_DIR/pushing"
 while [ -e "$SEEN_TEST_DIR/hold" ]; do "$REAL_SLEEP" .05; done
 EOF
-chmod +x "$tmp/bin/sleep" "$tmp/main/.git/hooks/pre-push"
+cat > "$tmp/bin/agent-task" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+[[ $# -ge 6 && $1 == seen-verify ]]
+git merge-base --is-ancestor "$3" "$6"
+git merge-base --is-ancestor "$5" "$6"
+printf '%s\n' "$@" > "$SEEN_TEST_DIR/check-input.tmp"
+mv "$SEEN_TEST_DIR/check-input.tmp" "$SEEN_TEST_DIR/check-input"
+EOF
+chmod +x "$tmp/bin/sleep" "$tmp/bin/agent-task" "$tmp/main/.git/hooks/pre-push"
+export AGENT_CONFIG_SEEN_ORIGIN="$tmp/fake-origin.json"
 touch "$tmp/hold" "$tmp/pause"
 PATH="$tmp/bin:$PATH" git seen watch > "$tmp/log" 2>&1 & pid=$!
 wait_for_marker pushing
 if git -C "$tmp/target" seen rebuild >"$tmp/busy" 2>&1; then fail 'rebuild accepted during push'; fi
 rm "$tmp/hold"
 wait_published "$(git rev-parse 'b^{tree}')"
+wait_for_marker check-input
+grep -q '^seen-verify$' "$tmp/check-input" || fail 'no speculative check handoff'
+grep -q "^$(git rev-parse b)$" "$tmp/check-input" || fail 'missing exact branch tip in speculative check'
+[[ ! -f "$tmp/main/.git/git-seen-conflict" ]] || fail 'stale conflict after successful rebuild'
 published=$(tip)
 
 wait_for_marker idle
