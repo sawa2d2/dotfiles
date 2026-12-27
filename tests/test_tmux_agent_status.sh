@@ -73,6 +73,8 @@ fi
 [ "$#" -eq 1 ] && [ "$1" = actions-status ] || exit 2
 [ "${AGENT_CONFIG_ACTIONS_WORKSPACES:-}" = "${EXPECTED_WORKSPACES:-$HOME/cockpit-workspace}" ] || exit 2
 value=$(cat "$HOME/action-count")
+printf '%s\n' "$value" > "$HOME/reading"
+while [ -f "$HOME/hold" ]; do sleep 0.05; done
 case "$value" in
   0) ;;
   error) printf '%s\n' '{"error":"fixture source failed"}'; exit 1 ;;
@@ -323,7 +325,7 @@ fi
 
 # A nested real tmux client is rendered by the outer pane's terminal emulator.
 # Capture only its first screen row: pane output/history cannot satisfy checks.
-python3 - <<'PYTEST'
+ROOT="$ROOT" python3 - <<'PYTEST'
 import os
 import re
 import shlex
@@ -352,19 +354,35 @@ for width in ((120,) if os.environ.get("TMUX_ACTION_POPUP_ONLY") == "1" else (80
     tm("new-session", "-d", "-s", "screen", "-x", str(width), "-y", "24",
        "env -u TMUX tmux attach-session -t dense")
     try:
-        for value in (() if os.environ.get("TMUX_ACTION_POPUP_ONLY") == "1" else ("2", "12345", "0", "error")):
-            count.write_text(value + "\n")
+        for value in (() if os.environ.get("TMUX_ACTION_POPUP_ONLY") == "1" else ("2", "12345", "error", "0")):
+            if value == "12345":
+                # A slow read across treload must not blank the retained badge or clock.
+                hold = count.parent / "hold"
+                hold.touch()
+                count.write_text("12345\n")
+                try:
+                    subprocess.run([os.environ["ROOT"] + "/bin/tmux-bin/treload"], check=True)
+                    for _ in range(32):
+                        time.sleep(0.05)
+                        row = tm("capture-pane", "-p", "-t", "screen:1.1").splitlines()[0]
+                        assert re.search(r" !2  \[dense\] \d{4}/\d{2}/\d{2} \(\w+\) \d{2}:\d{2}", row), row
+                    assert (count.parent / "reading").read_text().strip() == value
+                finally:
+                    hold.unlink()
+            else:
+                count.write_text(value + "\n")
             time.sleep(2.2)
             row = tm("capture-pane", "-p", "-t", "screen:1.1").splitlines()[0]
             date = re.search(r"\d{4}/\d{2}/\d{2} \((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\) \d{2}:\d{2}", row)
             assert date, ("English date missing", width, value, row)
-            label = "" if value == "0" else '{"error":"fixture source failed"}' if value == "error" else "!" + value
+            label = "" if value == "0" else "!12345" if value == "error" else "!" + value
             expected = (" " + label + "  " if label else "") + "[dense] " + date.group()
             assert expected in row, ("status order and spacing", width, value, row)
             if value == "0":
                 assert "●" not in row and "!" not in row, (width, value, row)
             elif value == "error":
-                assert '{"error":"fixture source failed"}' in row, (width, value, row)
+                assert (count.parent / "reading").read_text().strip() == "error"
+                assert "error" not in row, (width, value, row)
             else:
                 assert "!" + value in row and "! " not in row, (width, value, row)
             styled = tm("capture-pane", "-pe", "-t", "screen:1.1").splitlines()[0]

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Refresh the shared badge outside status rendering, one read at a time.
+set -euo pipefail
+
+export AGENT_CONFIG_ACTIONS_WORKSPACES="${AGENT_CONFIG_ACTIONS_WORKSPACES:-$HOME/cockpit-workspace}"
+next="if-shell -F '#{L:1}' { run-shell -b -d 1 'bash #{q:@dotfiles_root}/bin/tmux-bin/tmux-action-status $1' }"
+# Only a successful empty response means zero. Never render CLI diagnostics.
+if result=$("$HOME/.local/bin/agent-task" actions-status) && [[ -z $result || $result =~ ^●\ [0-9]+$ ]]; then
+  badge=${result/● /!}
+  next="if-shell -F '#{!=:#{@tmux_action_badge},$badge}' { set -g @tmux_action_badge '$badge' } ; $next"
+fi
+
+# A reload may have started a newer read while this one was running.
+tmux if-shell -F "#{==:#{@tmux_action_generation},$1}" "$next"
