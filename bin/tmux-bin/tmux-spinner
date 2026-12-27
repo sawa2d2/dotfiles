@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""Advance the cached spinner only for clients viewing working agents."""
+
+import subprocess
+import sys
+import time
+
+generation = sys.argv[1]
+while True:
+    start = time.monotonic()
+    current, *clients = subprocess.check_output(
+        ["tmux", "display-message", "-p", "#{@tmux_spinner_generation} #{E:@tmux_spinner_refresh}"],
+        text=True,
+    ).split()
+    if current != generation:
+        break
+    if clients:
+        command = ["tmux", "set-environment", "-ghF", "TMUX_SPINNER_FRAME",
+                   "#{e|%:#{e|+:#{TMUX_SPINNER_FRAME},1},4}"]
+        for client in clients:
+            command.extend([";", "refresh-client", "-S", "-t", client])
+        # A client can detach between the snapshot and the refresh.
+        subprocess.run(command)
+    time.sleep(max(0, start + 0.125 - time.monotonic()))

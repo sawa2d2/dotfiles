@@ -187,6 +187,7 @@ import subprocess
 import sys
 import termios
 import time
+from pathlib import Path
 
 root = sys.argv[1]
 frames = "|/-\\"
@@ -271,15 +272,24 @@ try:
     assert all(len(set(re.findall(r"STATIC-PANE-LINE-([0-9]{2})", initial[fd]))) == 28 for fd in busy_fds)
     assert "QUIET-STATUS-" in initial[quiet_fd], "idle session status probe missing"
     check_cycle("config startup", check_redraw=True)
-    # Let an already-scheduled callback run with recursion disabled, leaving
-    # the old started flag set, as on a server whose spinner has stopped.
-    tick = tm("show-options", "-gqv", "@tmux_spinner_tick")
-    step = tm("show-options", "-gqv", "@tmux_spinner_step")
-    tm("set-option", "-g", "@tmux_spinner_step", "")
-    tm("set-option", "-g", "@tmux_spinner_tick", "")
-    time.sleep(0.4)
-    tm("set-option", "-g", "@tmux_spinner_tick", tick)
-    tm("set-option", "-g", "@tmux_spinner_step", step)
+    # On Linux measure resident heap pages after startup, with static panes.
+    # The recursive timer retained over 240 KiB per 12 seconds on tmux 3.7c.
+    smaps = Path("/proc", tm("display-message", "-p", "#{pid}"), "smaps")
+    if smaps.is_file() and "[heap]" in smaps.read_text():
+        def heap_kib():
+            # Linux can split the heap across several mappings.
+            heaps = smaps.read_text().split("[heap]")[1:]
+            return sum(int(heap.split("Rss:", 1)[1].split()[0]) for heap in heaps)
+
+        before = heap_kib()
+        events = observe(20)
+        growth = heap_kib() - before
+        assert all(len(events[fd]) >= 130 for fd in busy_fds), "spinner stalled during heap check"
+        print(f"PTY server heap growth over 20s: {growth} KiB")
+        assert growth < 192, ("sustained spinner heap growth (KiB)", growth)
+
+    # Retire the current timer without starting its replacement.
+    tm("set-option", "-g", "@tmux_spinner_generation", "0")
     observe(0.2)
     stopped = tm("display-message", "-p", "#{TMUX_SPINNER_FRAME}")
     # Badge color changes may redraw the same stopped spinner glyph.
@@ -290,16 +300,7 @@ try:
     check_cycle("stopped recovery")
     for _ in range(5):
         reload()
-    tm("run-shell", "-b", "-C", "#{@tmux_spinner_tick}")
-    tm("run-shell", "-b", "-C", "#{@tmux_spinner_tick}")
-    check_cycle("repeated reload and start")
-    # Model an old-config callback already captured by run-shell before reload.
-    # It advances once and invokes the current entry point after its delay.
-    tm("run-shell", "-b", "-C", "-d", "0.1",
-       "set-option -gF @tmux_spinner_frame '#{e|%:#{e|+:#{@tmux_spinner_frame},1},4}' ; "
-       "run-shell -b -C -d 0.125 '#{@tmux_spinner_tick}'")
-    reload()
-    check_cycle("old callback during reload")
+    check_cycle("repeated reload")
     tm("set-option", "-w", "-t", "test:2", "@agent_status", "idle")
     sync()
     observe(0.2)
