@@ -39,7 +39,7 @@ def api(request, command='action-web'):
     return json.loads(result.stdout), result.stderr
 
 
-def select(entries, header, navigation=False):
+def select(entries, header, navigation=False, cycle=False):
     foreground, selection_foreground, accent = subprocess.check_output(
         ['tmux', 'display-message', '-p', '#{@color_white} #{@color_fg} #{@color_accent}'],
         text=True).split()
@@ -49,14 +49,16 @@ def select(entries, header, navigation=False):
             (Path(directory) / str(index)).write_text(body)
             rows.append(f"{index}\t{' '.join(title.split())}")
         # Ignore user defaults so only explicit UI choices can send replies.
-        keys = ['--expect=enter,space,x'] if navigation else []
+        options = ['--expect=enter,space,x'] if navigation else []
+        if cycle:
+            options.append('--cycle')
         viewer = subprocess.run([
             'fzf', '--disabled', '--layout=reverse', '--no-sort', '--no-multi', '--delimiter=\t',
             '--with-nth=2..', '--header=' + header,
             f'--color=dark,bg:-1,fg:{foreground},preview-bg:-1,'
             f'preview-fg:{foreground},fg+:{selection_foreground},bg+:{accent},header:{foreground},border:{foreground}',
             '--preview', 'cat ' + shlex.quote(directory) + '/{1}', '--preview-window=right,55%,wrap',
-            '--bind=change:clear-query,j:down,k:up,q:abort,double-click:ignore', *keys,
+            '--bind=change:clear-query,j:down,k:up,q:abort,double-click:ignore', *options,
         ], input='\n'.join(rows) + '\n', text=True, stdout=subprocess.PIPE,
             env=dict(os.environ, FZF_DEFAULT_OPTS='', FZF_DEFAULT_OPTS_FILE=''))
     if viewer.returncode in (1, 130):
@@ -84,7 +86,8 @@ def response(item):
                    ('Other (type an answer)', dict(choice='other'))]
     else:
         choices = [('Done', dict(choice='manual-done')), ('No longer needed', dict(choice='manual-unneeded'))]
-    selected = select([(title, detail(item)) for title, _ in choices], 'Choose response; Enter: send, q: cancel')
+    selected = select([(title, detail(item)) for title, _ in choices],
+                      'Choose response; Enter: send, q: cancel', cycle=True)
     if selected is None:
         return None
     payload = choices[selected][1]
@@ -139,7 +142,8 @@ def main():
         if route_error:
             select([('Owner navigation diagnostics', route_error)], 'q: back')
         entries = [(f"[{label(item)}] {item['owner']} | {item['title']}", detail(item)) for item in items]
-        selected = select(entries, 'Action Required; j/k: move, Enter: respond, Space: owner, x: cleanup, q: close', navigation=True)
+        selected = select(entries, 'Action Required; j/k: move, Enter: respond, Space: owner, x: cleanup, q: close',
+                          navigation=True, cycle=True)
         if selected is None:
             return 0
         key, index = selected
