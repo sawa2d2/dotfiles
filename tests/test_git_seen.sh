@@ -41,7 +41,7 @@ done
 git branch '#first' b
 git branch 'feat#second' a
 record=$tmp/main/.seen-branches.txt
-printf ' \t#first \t\n\t : paused branch\n \t\n\n feat#second\t' > "$record"
+printf ' \t#first \t\n\t :a\n \t\n\n feat#second\t' > "$record"
 echo dirty >> file
 git add file
 echo unstaged >> file
@@ -54,7 +54,7 @@ if rebuild; then fail 'accepted missing primary list'; fi
 if git show-ref --verify --quiet refs/heads/seen; then fail 'created seen before checking list'; fi
 mv "$record.saved" "$record"
 rebuild || fail 'linked rebuild'
-[[ $(cat "$record") == $' \t#first \t\n\t : paused branch\n \t\n\n feat#second\t' ]] || fail 'rebuild changed comments'
+[[ $(cat "$record") == $' \t#first \t\n\t :a\n \t\n\n feat#second\t' ]] || fail 'rebuild changed list'
 [[ $(git rev-parse seen^2) == "$(git rev-parse a)" &&
    $(git rev-parse seen~1^2) == "$(git rev-parse b)" ]] || fail 'list order'
 [[ $(git ls-tree --full-tree --name-only seen) == $'a\nb\nfile' ]] || fail 'initial tree'
@@ -205,6 +205,31 @@ pid=
 [[ $(tip) == "$(remote_tip)" && $(git rev-parse 'seen^{tree}') == "$(git rev-parse 'main^{tree}')" ]] || fail 'watch published partial tree'
 [[ $(git -C "$tmp/main" show :file) == $'base\ndirty' &&
    $(cat "$tmp/main/file") == $'base\ndirty\nunstaged' ]] || fail 'primary changes lost'
+# The watcher can exclude the failed source and retry it in list order.
+grep -q "^Seen conflict: .* b $(git rev-parse b)$" "$tmp/log" || fail 'wrong watch conflict'
+printf 'a\n :b\t\n' > "$record"
+rebuild || fail 'rebuild remainder'
+[[ $(git rev-parse 'seen^{tree}') == "$(git rev-parse 'a^{tree}')" ]] || fail 'wrong remainder'
+before=$(tip)
+remote_before=$(remote_tip)
+printf ' :a\t\n :#first\n b' > "$record"
+cp "$record" "$tmp/expected"
+if git seen rebuild --try a >"$tmp/log" 2>&1; then fail 'accepted conflicting retry'; fi
+grep -q "^Seen conflict: .* b $(git rev-parse b)$" "$tmp/log" || fail 'retry did not fail at later source'
+[[ $(tip) == "$before" && $(remote_tip) == "$remote_before" ]] || fail 'published failed retry'
+if git seen rebuild --try b >"$tmp/log" 2>&1; then fail 'retried active source'; fi
+git seen rebuild --try '#first' >"$tmp/log" 2>&1 || fail 'retry literal hash'
+[[ $(git rev-parse seen^2^2) == "$(git rev-parse b)" &&
+   $(git rev-parse seen^2~1^2) == "$(git rev-parse '#first')" ]] || fail 'wrong retry order'
+cmp -s "$tmp/expected" "$record" || fail 'retry modified list'
+[[ $(remote_tip) == "$remote_before" ]] || fail 'retry pushed'
+git -C "$tmp/a" restore --source=main -- file
+git -C "$tmp/a" commit -qam 'Resolve conflict'
+git seen rebuild --try a >"$tmp/log" 2>&1 || fail 'retry after resolution'
+[[ $(git rev-parse seen^2^2) == "$(git rev-parse b)" &&
+   $(git rev-parse seen^2~1^2) == "$(git rev-parse a)" ]] || fail 'resolved branch out of order'
+cmp -s "$tmp/expected" "$record" || fail 'retry removed label'
+[[ $(remote_tip) == "$remote_before" ]] || fail 'resolved retry pushed'
 # A divergent remote rejects publication without losing either result.
 remote_before=$(remote_tip)
 independent=$(git --git-dir="$tmp/origin" commit-tree "$remote_before^{tree}" -p "$remote_before" -m independent)

@@ -482,15 +482,13 @@ and cleanup commands still work. Never merge a batch branch into `main`.
 For a persistent integration branch, put one local branch name per line in
 `.seen-branches.txt` at the root of the **primary worktree**. Branch lists ignore
 blank lines and leading or trailing spaces and tabs. Whitespace inside a
-branch name is invalid. A line whose first nonblank character is `:` is
-a comment. For example, `:topic` disables `topic`. Git forbids `:` in
-branch names. A `#` is literal anywhere, including in `#topic` and `fix#42`.
-
-Before rebuilding or starting a watcher with an existing list, review each
-line beginning with `#` after indentation. Replace only the leading `#` of
-confirmed comments with `:`. Leave real branch names unchanged. Avoid bulk
-replacement or guessing from local refs. A branch may be missing locally,
-and `git seen watch` removes missing branch entries.
+branch name is invalid. A `#` is literal anywhere, including in `#topic` and
+`fix#42`. Unmarked branches integrate in file order. Both `git seen rebuild`
+and `git seen watch` normally skip lines beginning with `:` after trimming.
+The external `agent-seen-watch` treats `:topic` as a conflict label. From
+startup it requests fixes from the responsible workers and monitors the
+marked branches, including those already present in the list. Standalone
+`git seen watch` removes missing active branches from the list.
 
 Run `git seen rebuild` from any worktree or subdirectory. It starts at the
 committed local `main` and integrates the listed local tips in order using
@@ -521,6 +519,21 @@ can run `git seen rebuild` then.
 It reports the current tip once and stays quiet on unchanged polls. After a forced
 kill, remove the lock directory only after checking that neither command is
 running.
+
+On a merge conflict, stderr and the primary Git directory's
+`git-seen-conflict` contain `Seen conflict: <prefix-oid> <branch> <tip-oid>`
+followed by `Seen source:` lines. The named branch failed against the
+preceding prefix. Use the current invocation's output to distinguish a
+fresh conflict from an old file. On a new conflict, `agent-seen-watch`
+prefixes the failing entry with `:` and restarts `git seen watch` to publish
+the remainder. When the marked branch changes, it retries that branch.
+
+`git seen rebuild --try topic` requires a matching `:topic` and includes it
+at its original position for that rebuild only. It checks all later active
+sources too. A conflict leaves both refs unchanged. Success updates local
+`seen` just like a normal rebuild. The command never edits the list or
+pushes. Only after a successful retry does `agent-seen-watch` remove the
+label and resume normal publication.
 
 ### Migrating existing batch workflows
 

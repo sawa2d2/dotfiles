@@ -2,11 +2,19 @@
 set -euo pipefail
 
 usage() {
-  echo 'Usage: git seen create <branch>... | create --clean [--force] | rebuild | watch' >&2
+  echo 'Usage: git seen create <branch>... | create --clean [--force] | rebuild [--try <branch>] | watch' >&2
 }
+retry=
 case ${1:-} in
   create) shift; exec "$(dirname -- "${BASH_SOURCE[0]}")/gbatch" "$@" ;;
-  rebuild|watch) mode=$1; [[ $# == 1 ]] || { usage; exit 2; } ;;
+  rebuild|watch)
+    mode=$1
+    if [[ $mode == rebuild && $# == 3 && $2 == --try && -n $3 && $3 != :* ]]; then
+      retry=$3
+    elif [[ $# != 1 ]]; then
+      usage
+      exit 2
+    fi ;;
   -h|--help) usage; exit 0 ;;
   *) usage; exit 2 ;;
 esac
@@ -136,8 +144,15 @@ while :; do
   main=$(git rev-parse --verify 'refs/heads/main^{commit}')
   branches=(main)
   tips=("$main")
+  matched=
   while IFS=$' \t' read -r branch || [[ -n $branch ]]; do
-    [[ -z $branch || $branch == ':'* ]] && continue
+    case $branch in
+      '') continue ;;
+      :*)
+        [[ -n $retry && $branch == ":$retry" ]] || continue
+        branch=$retry
+        matched=1 ;;
+    esac
     ref=refs/heads/$branch
     if [[ $branch == seen ]] || ! git check-ref-format "$ref"; then
       echo "Invalid local source branch: $branch" >&2
@@ -160,6 +175,10 @@ while :; do
     branches+=("$branch")
     tips+=("$tip")
   done < "$record"
+  if [[ -n $retry && -z $matched ]]; then
+    echo "No conflict label for: $retry" >&2
+    exit 1
+  fi
   seen=$(git rev-parse --verify --quiet refs/heads/seen) || [[ $? == 1 ]]
   sources=$(printf '%s\n' "${branches[@]}" "${tips[@]}")
   if [[ "$sources $seen" != "$previous" ]]; then
