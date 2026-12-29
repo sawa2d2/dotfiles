@@ -8,7 +8,7 @@ usage() {
 }
 
 assume_yes=false
-offline=false
+mode=online
 auto=false
 worktree=
 message=
@@ -32,7 +32,7 @@ while (($#)); do
     shift
     ;;
   --offline)
-    offline=true
+    mode=offline
     shift
     ;;
   -m)
@@ -68,7 +68,7 @@ while (($#)); do
     ;;
   esac
 done
-if $auto && $offline; then usage; exit 2; fi
+if $auto && [[ $mode == offline ]]; then usage; exit 2; fi
 
 confirm() {
   if $assume_yes; then return 0; fi
@@ -171,8 +171,14 @@ trap 'rmdir -- "$finish_lock"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# Resolve origin's advertised default online; offline, use only its cached HEAD.
-if $offline; then
+remotes=$(git remote)
+if [[ -z $remotes && $mode == online ]] && ! $auto; then
+  mode=local
+  default_branch=main
+elif ! grep -qx origin <<< "$remotes"; then
+  echo "gfinish: no origin remote configured." >&2
+  exit 1
+elif [[ $mode == offline ]]; then
   default_ref=$(git symbolic-ref --quiet refs/remotes/origin/HEAD) || {
     echo "Could not resolve cached origin default branch (origin/HEAD)." >&2
     exit 1
@@ -195,16 +201,20 @@ if [[ $feature == "$default_branch" ]]; then
   echo "Run gfinish from a feature branch." >&2
   exit 1
 fi
-if ! $offline; then
+if [[ $mode == online ]]; then
   git fetch origin "refs/heads/$default_branch:refs/remotes/origin/$default_branch"
 fi
-for ref in "refs/heads/$default_branch" "refs/remotes/origin/$default_branch"; do
+required_refs=("refs/heads/$default_branch")
+if [[ $mode != local ]]; then
+  required_refs+=("refs/remotes/origin/$default_branch")
+fi
+for ref in "${required_refs[@]}"; do
   if ! git rev-parse --verify --quiet "$ref^{commit}" > /dev/null; then
     echo "Required default branch ref is unavailable: $ref" >&2
     exit 1
   fi
 done
-if ! $offline; then
+if [[ $mode == online ]]; then
   # Auto-push only when the feature branch is strictly ahead of its remote.
   # Never force-push, and stop if the remote is ahead or has diverged.
   remote_feature=$(git ls-remote --heads origin "refs/heads/$feature") || {
@@ -243,8 +253,9 @@ default_worktree=$(git worktree list --porcelain | awk -v target="refs/heads/$de
   /^worktree / { path = substr($0, 10) }
   $1 == "branch" && $2 == target { print path; exit }
 ')
-if [[ $(git rev-parse "$default_branch") != $(git rev-parse "origin/$default_branch") ]] &&
-  ! { $offline && git merge-base --is-ancestor "origin/$default_branch" "$default_branch"; }; then
+if [[ $mode != local ]] &&
+  [[ $(git rev-parse "$default_branch") != $(git rev-parse "origin/$default_branch") ]] &&
+  ! { [[ $mode == offline ]] && git merge-base --is-ancestor "origin/$default_branch" "$default_branch"; }; then
   if ! git merge-base --is-ancestor "$default_branch" "origin/$default_branch"; then
     echo "Local $default_branch has commits not on origin/$default_branch; synchronize it manually." >&2
     exit 1
@@ -272,12 +283,14 @@ if [[ -n $default_worktree && -n $(git -C "$default_worktree" status --porcelain
   exit 1
 fi
 
-if [[ $current == "$primary" ]]; then
+if [[ $mode == local ]]; then
+  echo "Squash $feature into local $default_branch and remove the feature branch and any linked feature worktree."
+elif [[ $current == "$primary" ]]; then
   echo "Squash $feature into $default_branch, then push and remove the local branch."
 else
   echo "Squash $feature into $default_branch, push, and remove its worktree."
 fi
-if $offline; then
+if [[ $mode == offline ]]; then
   echo "Offline: nothing is pushed to or deleted from origin."
 fi
 git diff --stat "$default_branch" "$feature"
@@ -368,7 +381,7 @@ if ! advance_default; then
   fi
   exit 1
 fi
-if ! $offline && ! $auto; then
+if [[ $mode == online ]] && ! $auto; then
   git push origin "$default_branch"
 fi
 
@@ -426,7 +439,7 @@ if [[ -n $old_name ]]; then
 fi
 git branch -D "$feature"
 
-if ! $offline; then
+if [[ $mode == online ]]; then
   remaining_feature=$(git ls-remote --heads origin "refs/heads/$feature")
   if [[ -n $remaining_feature ]] && confirm "Delete remote branch origin/$feature?"; then
     if $auto; then
@@ -439,7 +452,7 @@ fi
 
 # Delete the old name only when nothing on it could be lost: it is on origin,
 # is not the default branch, no other branch tracks it, and its tip is in the feature.
-if ! $offline && [[ -n $old_name ]]; then
+if [[ $mode == online && -n $old_name ]]; then
   old_ref=$(git ls-remote --heads origin "refs/heads/$old_name")
   old_sha=${old_ref%%[[:space:]]*}
   if [[ $upstream_remote != origin ]]; then
@@ -459,7 +472,7 @@ if ! $offline && [[ -n $old_name ]]; then
   fi
 fi
 
-if $offline; then
+if [[ $mode == offline ]]; then
   echo "Offline: once origin is reachable, run:"
   echo "  git push origin $default_branch"
   # The cached remote-tracking ref tells whether the branch was pushed.
@@ -477,7 +490,7 @@ fi
 origin_url=$(git config --default '' --get remote.origin.url)
 case ${origin_url%.git} in
 https://github.com/sawa2d2/private.d | git@github.com:sawa2d2/private.d | ssh://git@github.com/sawa2d2/private.d)
-  if $offline; then
+  if [[ $mode == offline ]]; then
     printf 'Offline: after pushing, run: cd %q && bin/sync-workflow-gist %q\n' "$primary" "$result"
   else
     bin/sync-workflow-gist "$result" || {

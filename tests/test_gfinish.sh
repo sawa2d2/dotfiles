@@ -488,8 +488,25 @@ if REAL_GIT=$real_git PATH="$tmp/no-network:$PATH" AGENT_APPROVAL_DIR="$tmp/appr
 grep -qx 'Required default branch ref is unavailable: refs/remotes/origin/master' "$tmp/out" || fail 'offline: missing target message'
 [[ -e $marker && $(git rev-parse master) == "$before" && $(git branch --show-current) == feat/missing-cache ]] || fail 'offline: unresolved default changed state or consumed approval'
 
+# Another remote is not permission to finish locally. A local main is required.
+no_network=$tmp/no-network
+setup local-only
+git remote rename origin upstream
+git switch -qc feat/local
+echo local >> file
+git commit -qam local
+before=$(git rev-parse main)
+if "$gfinish" -y > "$tmp/out" 2>&1; then fail 'other remote: finished locally'; fi
+[[ $(git rev-parse main) == "$before" && $(git branch --show-current) == feat/local ]] || fail 'other remote: changed state'
+git remote remove upstream
+git branch -m main trunk
+if "$gfinish" -y > "$tmp/out" 2>&1; then fail 'local: missing main accepted'; fi
+[[ $(git rev-parse trunk) == "$before" && -z $(git branch --list main) ]] || fail 'local: changed default'
+git branch -m trunk main
+if AGENT_APPROVAL_DIR="$tmp/approval" "$gfinish" -y > "$tmp/out" 2>&1; then fail 'local: missing approval accepted'; fi
+
 # Optional plan protocol: receipt follows integration and precedes all cleanup.
-for scenario in success offline gist-failure record-failure delete-failure completion-failure cancel conflict push-failure unbound binding-failure; do
+for scenario in success local offline gist-failure record-failure delete-failure completion-failure cancel conflict push-failure unbound binding-failure; do
   setup "plan-$scenario"
   if [[ $scenario != unbound ]]; then
     private_url=https://github.com/sawa2d2/private.d.git
@@ -539,7 +556,7 @@ finish-record)
   [[ $(git rev-parse "$3") == "$4" ]]
   [[ $(git show -s --format=%P "$4") == "$PLAN_BASE" ]]
   [[ $(git rev-parse "$4^{tree}") == $(git rev-parse 'HEAD^{tree}') ]]
-  if [[ $PLAN_SCENARIO != offline ]]; then
+  if [[ $PLAN_SCENARIO != offline && $PLAN_SCENARIO != local ]]; then
     [[ $(git --git-dir="$PLAN_ORIGIN" rev-parse main) == "$4" ]]
   fi
   git show-ref --verify --quiet refs/heads/feat/plan
@@ -551,7 +568,7 @@ finish-success)
   [[ $2 == selected-plan && -s $PLAN_RECEIPT ]]
   [[ ! -e $PLAN_LINKED ]]
   ! git show-ref --verify --quiet refs/heads/feat/plan
-  if [[ $PLAN_SCENARIO != offline ]]; then
+  if [[ $PLAN_SCENARIO != offline && $PLAN_SCENARIO != local ]]; then
     ! git --git-dir="$PLAN_ORIGIN" show-ref --verify --quiet refs/heads/feat/plan
   fi
   [[ $PLAN_SCENARIO != completion-failure ]] || exit 7
@@ -567,6 +584,18 @@ PLAN_HELPER
   args=(-y -m plan)
   expected_status=0
   case $scenario in
+  local)
+    git remote remove origin
+    ln -s "$no_network/git" "$tmp/helper/git"
+    export REAL_GIT=$real_git
+    if PATH="$tmp/helper:$PATH" "$gfinish" --auto -y > "$tmp/out" 2>&1; then fail 'local: auto accepted'; fi
+    grep -qx 'gfinish: no origin remote configured.' "$tmp/out" || fail 'local: unexpected auto failure'
+    [[ $(git rev-parse main) == "$PLAN_BASE" && ! -e $PLAN_RECEIPT ]] || fail 'local: auto integrated'
+    export AGENT_APPROVAL_DIR=$tmp/approval
+    mkdir "$AGENT_APPROVAL_DIR"
+    marker=$AGENT_APPROVAL_DIR/$(printf %s "$(realpath "$PLAN_LINKED")" | sha256sum | cut -c1-64)
+    touch "$marker"
+    ;;
   offline)
     args+=(--offline)
     git config --unset "url.$tmp/origin.git.insteadOf"
@@ -607,16 +636,20 @@ REJECT
   *) [[ ! -e $PLAN_GIST_LOG ]] || fail "plan $scenario: unexpected gist sync" ;;
   esac
   case $scenario in
-  success | completion-failure | gist-failure | offline | unbound)
+  success | completion-failure | gist-failure | local | offline | unbound)
     cmp .seen-branches.txt <(printf 'feat/plan-next\n') || fail "plan $scenario: stale seen entry"
     ;;
   *) cmp .seen-branches.txt <(printf 'feat/plan-next\nfeat/plan\n') || fail "plan $scenario: premature seen cleanup" ;;
   esac
-  if [[ $scenario == offline ]]; then
+  if [[ $scenario == local ]]; then
+    unset AGENT_APPROVAL_DIR
+    [[ ! -e $marker ]] || fail 'local: approval not consumed'
+    if grep -Ei 'push|origin|unexpected network command' "$tmp/out"; then fail 'local: unexpected remote output'; fi
+  elif [[ $scenario == offline ]]; then
     grep -Fq "bin/sync-workflow-gist $(git rev-parse main)" "$tmp/out" || fail 'offline: missing deferred gist command'
   fi
   case $scenario in
-  success | offline)
+  success | local | offline)
     [[ -s $PLAN_RECEIPT && $(cat "$PLAN_RESULT") == completed ]] || fail "plan $scenario: receipt/completion missing"
     ;;
   delete-failure | completion-failure | gist-failure)
