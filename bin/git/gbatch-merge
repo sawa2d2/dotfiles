@@ -8,7 +8,7 @@ record=$root/.seen-branches.txt
 exec 3< "$record"
 git merge --no-edit main
 while IFS=$' \t' read -r branch <&3 || [[ -n $branch ]]; do
-  [[ -z $branch ]] && continue
+  [[ -z $branch || $branch == ':'* ]] && continue
   if ! git rev-parse --verify --quiet "$branch^{commit}" > /dev/null; then
     echo "Warning: branch not found, skipping: $branch" >&2
     continue

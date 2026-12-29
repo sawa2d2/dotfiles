@@ -482,9 +482,17 @@ and cleanup commands still work. Never merge a batch branch into `main`.
 For a persistent integration branch, put one local branch name per line in
 `.seen-branches.txt` at the root of the **primary worktree**. Branch lists ignore
 blank lines and leading or trailing spaces and tabs. Whitespace inside a
-branch name is invalid. In the primary list, a line whose first nonblank
-character is `#` is a comment. Run
-`git seen rebuild` from any worktree or subdirectory. It starts at the
+branch name is invalid. A line whose first nonblank character is `:` is
+a comment. For example, `:topic` disables `topic`. Git forbids `:` in
+branch names. A `#` is literal anywhere, including in `#topic` and `fix#42`.
+
+Before rebuilding or starting a watcher with an existing list, review each
+line beginning with `#` after indentation. Replace only the leading `#` of
+confirmed comments with `:`. Leave real branch names unchanged. Avoid bulk
+replacement or guessing from local refs. A branch may be missing locally,
+and `git seen watch` removes missing branch entries.
+
+Run `git seen rebuild` from any worktree or subdirectory. It starts at the
 committed local `main` and integrates the listed local tips in order using
 `git merge-tree --write-tree` (Git 2.38+). An empty file selects only
 `main`. Removing a branch also removes its contribution unless another

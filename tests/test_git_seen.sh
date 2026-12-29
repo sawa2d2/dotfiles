@@ -38,8 +38,10 @@ for branch in a b; do
   git -C "$tmp/$branch" add "$branch"
   git -C "$tmp/$branch" commit -qm "$branch"
 done
+git branch '#first' b
+git branch 'feat#second' a
 record=$tmp/main/.seen-branches.txt
-printf ' \tb \t\n\t # paused branch\n \t\n\n a\t' > "$record"
+printf ' \t#first \t\n\t : paused branch\n \t\n\n feat#second\t' > "$record"
 echo dirty >> file
 git add file
 echo unstaged >> file
@@ -52,7 +54,7 @@ if rebuild; then fail 'accepted missing primary list'; fi
 if git show-ref --verify --quiet refs/heads/seen; then fail 'created seen before checking list'; fi
 mv "$record.saved" "$record"
 rebuild || fail 'linked rebuild'
-[[ $(cat "$record") == $' \tb \t\n\t # paused branch\n \t\n\n a\t' ]] || fail 'rebuild changed comments'
+[[ $(cat "$record") == $' \t#first \t\n\t : paused branch\n \t\n\n feat#second\t' ]] || fail 'rebuild changed comments'
 [[ $(git rev-parse seen^2) == "$(git rev-parse a)" &&
    $(git rev-parse seen~1^2) == "$(git rev-parse b)" ]] || fail 'list order'
 [[ $(git ls-tree --full-tree --name-only seen) == $'a\nb\nfile' ]] || fail 'initial tree'
@@ -60,7 +62,7 @@ before=$(tip)
 rebuild || fail 'unchanged rebuild'
 [[ $(tip) == "$before" ]] || fail 'unchanged tree advanced'
 git worktree add -q "$tmp/target" seen
-echo a > "$record"
+printf 'a\n:b\n' > "$record"
 rebuild || fail 'target removal'
 git merge-base --is-ancestor "$before" seen || fail 'rewrote seen history'
 [[ $(git rev-parse 'seen^{tree}') == "$(git rev-parse 'a^{tree}')" &&
@@ -97,10 +99,10 @@ for invalid in 'bad..name' 'bad name' $'bad\tname'; do
   [[ $(cat "$record") == "$invalid" ]] || fail 'watch removed invalid input'
 done
 
-git branch keep.one b
-git branch keepXone main
+git branch '#keep.one' b
+git branch '#keepXone' main
 git branch keep-two main
-printf ' keep-two\t\n  #paused\n\tkeep.one \n \t\nkeepXone\n keep.one\t' > "$record"
+printf ' keep-two\t\n  :a\n\t#keep.one \n \t\n#keepXone\n #keep.one\t' > "$record"
 # Hold the first push and the wait after one unchanged poll.
 wait_for_marker() {
   local i
@@ -170,7 +172,7 @@ done
 rm rebuilding
 EOF
 chmod +x "$tmp/main/.git/hooks/post-merge"
-git branch -f keep.one main
+git branch -f '#keep.one' main
 git -C "$tmp/target" seen rebuild >"$tmp/rebuild" 2>&1 || { cat "$tmp/rebuild"; fail 'idle rebuild blocked'; }
 [[ $(tip) != "$published" && $(remote_tip) == "$published" ]] || fail 'idle rebuild did not advance only local seen'
 grep -q 'update in progress' "$tmp/busy" || fail 'unclear contention'
@@ -180,15 +182,15 @@ kill -0 "$pid" 2>/dev/null || fail 'watch exited during manual rebuild'
 [[ $(grep -c 'retrying' "$tmp/log") == 1 ]] || fail 'expected one contention message'
 if grep -q 'mkdir:' "$tmp/log"; then fail 'repeated mkdir diagnostic'; fi
 wait_published "$(git rev-parse 'main^{tree}')"
-git branch -f keep.one b
+git branch -f '#keep.one' b
 wait_published "$(git rev-parse 'b^{tree}')"
-git branch -D keep.one >/dev/null
+git branch -D '#keep.one' >/dev/null
 wait_published "$(git rev-parse 'main^{tree}')"
-printf ' keep-two\t\n  #paused\n \t\nkeepXone\n' > "$tmp/expected"
+printf ' keep-two\t\n  :a\n \t\n#keepXone\n' > "$tmp/expected"
 cmp -s "$tmp/expected" "$record" || fail 'watch did not remove just the missing branch'
-git branch -f keepXone b
+git branch -f '#keepXone' b
 wait_published "$(git rev-parse 'b^{tree}')"
-[[ $(grep -c '^Warning: .*keep\.one' "$tmp/log") == 1 ]] || fail 'expected one warning naming the missing branch'
+[[ $(grep -c '^Warning: .*#keep\.one' "$tmp/log") == 1 ]] || fail 'expected one warning naming the missing branch'
 : > "$record"
 wait_published "$(git rev-parse 'main^{tree}')"
 git merge-base --is-ancestor "$published" seen || fail 'watch rewrote history'
