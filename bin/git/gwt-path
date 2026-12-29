@@ -156,33 +156,40 @@ if [[ -n $existing ]]; then
   exit 0
 fi
 
-# Use the origin namespace without distinguishing GitHub from GHE.
-origin_url=$(git remote get-url origin) || {
-  echo 'Origin remote is required for creating a worktree.' >&2
-  exit 1
-}
-# Accept SSH scp-style, ssh:// and https:// remotes.
-case "$origin_url" in
-*://*)
-  remote_path=${origin_url#*://}
-  remote_path=${remote_path#*/}
-  ;;
-*:*)
-  remote_path=${origin_url#*:}
-  ;;
-*)
-  echo "Unsupported origin URL: $origin_url" >&2
-  exit 1
-  ;;
-esac
-remote_path=${remote_path%.git}
-remote_path=${remote_path%/}
-if [[ $remote_path =~ ^([^/]+)/([^/]+)$ ]]; then
-  owner=${BASH_REMATCH[1]}
-  repo=${BASH_REMATCH[2]}
+remotes=$(git remote)
+if [[ -z $remotes ]]; then
+  # Use the primary path so linked worktrees share a namespace and namesakes do not.
+  owner=.local
+  repo="${primary##*/}-$(printf '%s' "$primary" | git hash-object --stdin)"
 else
-  echo "Expected origin URL ending in owner/repo: $origin_url" >&2
-  exit 1
+  # Use the origin namespace without distinguishing GitHub from GHE.
+  origin_url=$(git remote get-url origin) || {
+    echo 'Origin remote is required for creating a worktree.' >&2
+    exit 1
+  }
+  # Accept SSH scp-style, ssh:// and https:// remotes.
+  case "$origin_url" in
+  *://*)
+    remote_path=${origin_url#*://}
+    remote_path=${remote_path#*/}
+    ;;
+  *:*)
+    remote_path=${origin_url#*:}
+    ;;
+  *)
+    echo "Unsupported origin URL: $origin_url" >&2
+    exit 1
+    ;;
+  esac
+  remote_path=${remote_path%.git}
+  remote_path=${remote_path%/}
+  if [[ $remote_path =~ ^([^/]+)/([^/]+)$ ]]; then
+    owner=${BASH_REMATCH[1]}
+    repo=${BASH_REMATCH[2]}
+  else
+    echo "Expected origin URL ending in owner/repo: $origin_url" >&2
+    exit 1
+  fi
 fi
 target="$HOME/worktrees/$owner/$repo/$local_branch"
 # git worktree add -b creates the branch before it finds the path taken

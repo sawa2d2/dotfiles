@@ -56,4 +56,21 @@ wt=$("$gwt_path" -b feat/d 2> /dev/null) || fail 'create feat/d'
 "$gwt_path" -d feat/d > /dev/null 2> "$tmp/out" || fail 'delete feat/d'
 [[ ! -e $wt ]] || fail 'clean worktree directory left'
 
+# Identically named repositories must be able to delegate the same branch.
+for parent in one two; do
+  git init -q -b main "$tmp/$parent/local"
+  cd "$tmp/$parent/local"
+  git commit -q --allow-empty -m "$parent"
+  wt=$("$gwt_path" -b feat/local 2> "$tmp/out") || fail "create local branch in $parent"
+  [[ $wt == "$HOME/worktrees/"*/feat/local ]] || fail "unexpected local path: $wt"
+  [[ $(git -C "$wt" branch --show-current) == feat/local ]] || fail 'wrong local branch'
+  [[ $(git -C "$wt" rev-parse HEAD) == "$(git rev-parse main)" ]] || fail 'wrong local base'
+  [[ -z $(git remote) ]] || fail 'remote added'
+done
+
+git remote add upstream git@github.com:owner/repo.git
+if "$gwt_path" -b feat/other > "$tmp/out" 2>&1; then fail 'accepted upstream without origin'; fi
+grep -q 'Origin remote is required' "$tmp/out" || fail 'missing origin message'
+[[ -z $(git branch --list feat/other) ]] || fail 'stray branch feat/other left'
+
 echo 'PASS: gwt-path follows renamed branches, refuses taken directories and keeps untracked files on -d'
