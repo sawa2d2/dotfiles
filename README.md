@@ -535,6 +535,26 @@ sources too. A conflict leaves both refs unchanged. Success updates local
 pushes. Only after a successful retry does `agent-seen-watch` remove the
 label and resume normal publication.
 
+To resolve a conflict for `seen` alone, run
+`git seen resolve <candidate-commit> <conflicting-branch> <tip-commit> <resolved-tree>`.
+Copy the first three arguments from the same `Seen conflict:` line. Supply
+the full tree ID from the same object store after verifying the resolution
+in isolation. Start from the automatic merge tree, preserve all clean paths,
+and change every conflicted path. Unchanged conflicts and standard conflict
+markers are rejected. Review the result separately for correctness.
+
+Under the rebuild lock, `resolve` checks the current ordered sources through
+the conflict and reproduces the merge. A newer observation does not
+invalidate an earlier matching one. Private local refs under `refs/git-seen/`
+keep observations and resolutions reachable across garbage collection.
+Reuse requires a conflict with the same ordered branch names, tips and
+prefix tree, even if Git regenerated the prefix commit with a new timestamp.
+
+`resolve` leaves branches and labels untouched and never pushes. Retry
+`git seen rebuild --try topic` even at unchanged tips, using the excluded
+branch, which can precede the conflicting branch. After success the external
+watcher clears the label and normal `git seen watch` publishes only `seen`.
+
 ### Migrating existing batch workflows
 
 Rename the primary worktree's `.gbatch-branches.txt` to `.seen-branches.txt`

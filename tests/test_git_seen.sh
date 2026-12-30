@@ -217,6 +217,61 @@ cp "$record" "$tmp/expected"
 if git seen rebuild --try a >"$tmp/log" 2>&1; then fail 'accepted conflicting retry'; fi
 grep -q "^Seen conflict: .* b $(git rev-parse b)$" "$tmp/log" || fail 'retry did not fail at later source'
 [[ $(tip) == "$before" && $(remote_tip) == "$remote_before" ]] || fail 'published failed retry'
+# Resolve an earlier retry after another observation supersedes it.
+read -r _ _ candidate branch source < "$tmp/main/.git/git-seen-conflict"
+git -C "$tmp/main" merge-tree --write-tree "$candidate" "$source" > "$tmp/conflict" || [[ $? == 1 ]]
+conflicted=$(head -1 "$tmp/conflict")
+export GIT_INDEX_FILE="$tmp/resolution-index"
+git read-tree "$conflicted"
+put_file() {
+  git update-index --add --cacheinfo "100644,$(printf '%s\n' "$1" | git hash-object -w --stdin),$2"
+}
+put_file '<<<<<<< remaining' file
+markers=$(git write-tree)
+put_file 'combined' file
+resolved=$(git write-tree)
+put_file 'unrelated' a
+unrelated=$(git write-tree)
+unset GIT_INDEX_FILE
+resolve() { git seen resolve "$candidate" "$branch" "$source" "$1" >"$tmp/log" 2>&1; }
+for invalid in "$conflicted" "$markers" "$unrelated" "$candidate" "${resolved:0:12}"; do
+  if resolve "$invalid"; then fail "invalid resolution accepted: $invalid"; fi
+done
+printf 'b\na\n' > "$record"
+if rebuild || resolve "$resolved"; then fail 'accepted reordered sources'; fi
+grep -q '^Seen conflict: .* a ' "$tmp/main/.git/git-seen-conflict" || fail 'missing intervening conflict'
+cp "$tmp/expected" "$record"
+git -C "$tmp/b" switch -q --detach
+git branch -f b main
+if resolve "$resolved"; then fail 'accepted stale tip'; fi
+git branch -f b "$source"
+git -C "$tmp/b" switch -q b
+resolve "$resolved" || fail 'could not resolve earlier retry'
+cmp -s "$tmp/expected" "$record" || fail 'resolve edited list'
+[[ $(tip) == "$before" && $(remote_tip) == "$remote_before" ]] || fail 'resolve published'
+git gc --prune=now -q
+GIT_COMMITTER_DATE='2001-01-01T00:00:00Z' git seen rebuild --try a >"$tmp/log" 2>&1 || fail 'resolution lost across timestamps'
+[[ $(git rev-parse 'seen^{tree}') == "$resolved" && $(remote_tip) == "$remote_before" ]] || fail 'wrong retry result'
+cmp -s "$tmp/expected" "$record" || fail 'retry edited list'
+printf 'a\nb\n' > "$record"
+before=$(tip)
+rebuild || fail 'same-input rebuild'
+[[ $(tip) == "$before" ]] || fail 'same-input rebuild advanced'
+git seen watch >"$tmp/log" 2>&1 & pid=$!
+wait_published "$resolved"
+kill "$pid"
+wait "$pid" || :
+pid=
+[[ $(git --git-dir="$tmp/origin" for-each-ref --format='%(refname)') == refs/heads/seen ]] || fail 'pushed extra refs'
+git -C "$tmp/a" commit --allow-empty -qm 'Change prefix tip'
+if rebuild || resolve "$resolved"; then fail 'reused stale resolution'; fi
+read -r _ _ candidate branch source < "$tmp/main/.git/git-seen-conflict"
+printf 'a\n:b\n' > "$record"
+resolve "$resolved" || fail 'resolve newly excluded conflict'
+git seen rebuild --try b >"$tmp/log" 2>&1 || fail 'retry newly excluded conflict'
+cp "$tmp/expected" "$record"
+before=$(tip)
+remote_before=$(remote_tip)
 if git seen rebuild --try b >"$tmp/log" 2>&1; then fail 'retried active source'; fi
 git seen rebuild --try '#first' >"$tmp/log" 2>&1 || fail 'retry literal hash'
 [[ $(git rev-parse seen^2^2) == "$(git rev-parse b)" &&

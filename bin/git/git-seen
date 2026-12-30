@@ -2,11 +2,18 @@
 set -euo pipefail
 
 usage() {
-  echo 'Usage: git seen create <branch>... | create --clean [--force] | rebuild [--try <branch>] | watch' >&2
+  echo 'Usage: git seen create <branch>... | create --clean [--force] | rebuild [--try <branch>] | resolve <candidate> <branch> <tip> <tree> | watch' >&2
 }
 retry=
 case ${1:-} in
   create) shift; exec "$(dirname -- "${BASH_SOURCE[0]}")/gbatch" "$@" ;;
+  resolve)
+    [[ $# == 5 ]] || { usage; exit 2; }
+    mode=resolve
+    original=$2
+    conflicting=$3
+    source_tip=$4
+    resolved=$5 ;;
   rebuild|watch)
     mode=$1
     if [[ $mode == rebuild && $# == 3 && $2 == --try && -n $3 && $3 != :* ]]; then
@@ -31,17 +38,76 @@ unlock() {
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# Use NUL-delimited paths, including when invoked from a worktree subdirectory.
+verify_resolution() {
+  perl -e '
+    use strict;
+    use warnings;
+    my ($candidate, $tip, $tree) = @ARGV;
+    local $/ = "\0";
+    open my $merge, "-|", qw(git merge-tree --write-tree --name-only --no-messages -z),
+      $candidate, $tip or die $!;
+    my ($auto, @paths) = <$merge>;
+    close $merge;
+    die "Expected a merge conflict\n" unless $? == 256 && @paths;
+    chomp($auto, @paths);
+    my %pending = map { $_ => 1 } @paths;
+    open my $diff, "-|", qw(git diff-tree -r --no-renames --ignore-submodules=none --name-status -z),
+      $auto, $tree or die $!;
+    while (my $status = <$diff>) {
+      my $path = <$diff>;
+      chomp($status, $path);
+      die "Changed outside conflict: $path\n" unless delete $pending{$path};
+      next if $status eq "D";
+      open my $blob, "-|", "git", "cat-file", "blob", "$tree:$path" or die $!;
+      local $/ = "\n";
+      while (<$blob>) {
+        die "Conflict marker in $path\n" if /^(?:<{7,}|={7,}|>{7,}|\|{7,})(?:\s|$)/;
+      }
+      close $blob or die "Cannot read $path\n";
+    }
+    close $diff or die "Cannot compare resolution\n";
+    die "Unresolved paths: ", join(", ", keys %pending), "\n" if %pending;
+  ' "$original" "$source_tip" "$resolved"
+}
+
+conflict_ref() {
+  printf 'refs/git-seen/conflicts/%s\n' "$(printf '%s\n' "$@" | git hash-object --stdin)"
+}
+
 rebuild() {
+  local key ref snapshot prefix_tree
   local candidate=${tips[0]} tree next i j target admin state changes status observation
   prefixes=("$candidate")
   for ((i=1; i<${#branches[@]}; i++)); do
     if ! git merge-base --is-ancestor "${tips[i]}" "$candidate"; then
       status=0
       tree=$(git merge-tree --write-tree "$candidate" "${tips[i]}") || status=$?
+      if ((status == 1)); then
+        # Synthetic commit timestamps vary. Bind reuse to ordered source
+        # identities and the actual prefix tree, including prior resolutions.
+        prefix_tree=$(git rev-parse "$candidate^{tree}")
+        key=$(printf '%s\n' "$prefix_tree" "${branches[@]:0:i+1}" "${tips[@]:0:i+1}" | git hash-object --stdin)
+        ref=refs/git-seen/resolutions/$key
+        if [[ $mode == resolve && $key == "$expected" ]]; then
+          (cd -- "$primary"; verify_resolution)
+          git update-ref "$ref" "$resolved"
+          echo "Stored seen resolution for $conflicting."
+          exit 0
+        fi
+        if git show-ref --verify --quiet "$ref"; then
+          tree=$(git rev-parse --verify "$ref^{tree}")
+          status=0
+        fi
+      fi
       if ((status != 0)); then
+        [[ $mode != resolve ]] || { echo 'Stale seen conflict' >&2; exit 1; }
         printf 'Cannot merge %s into the candidate:\n%s\n' "${branches[i]}" "$tree" >&2
         if ((status == 1)); then
           # Exact committed snapshot, not a conclusion about which Worker is at fault.
+          # Keep each observed candidate reachable across retries and GC.
+          snapshot=$(git commit-tree "$prefix_tree" -p "$candidate" -p "${tips[i]}" -m "${retry:-${branches[i]}} $key")
+          git update-ref "$(conflict_ref "$candidate" "${branches[i]}" "${tips[i]}")" "$snapshot"
           observation=$(mktemp "$git_dir/git-seen-conflict.XXXXXX")
           {
             printf 'Seen conflict: %s %s %s\n' "$candidate" "${branches[i]}" "${tips[i]}"
@@ -58,6 +124,7 @@ rebuild() {
     fi
     prefixes+=("$candidate")
   done
+  [[ $mode != resolve ]] || { echo 'Stale seen conflict' >&2; exit 1; }
   tree=$(git rev-parse "$candidate^{tree}")
   next=$candidate
   if [[ -n $seen ]]; then
@@ -129,7 +196,7 @@ while :; do
     exit 1;
   ' "$lock"; do
     [[ $? == 75 ]] || exit 1
-    if [[ $mode == rebuild ]]; then
+    if [[ $mode != watch ]]; then
       echo "git seen update in progress or stale lock at $lock. Check for another rebuild or watch before removing it." >&2
       exit 1
     fi
@@ -142,6 +209,21 @@ while :; do
   trap unlock EXIT
 
   main=$(git rev-parse --verify 'refs/heads/main^{commit}')
+  if [[ $mode == resolve ]]; then
+    for oid in "$original" "$source_tip" "$resolved"; do
+      if [[ ! $oid =~ ^[0-9a-f]+$ || ${#oid} != "${#main}" ]]; then
+        echo 'Expected full object IDs' >&2
+        exit 1
+      fi
+    done
+    if [[ $(git cat-file -t "$resolved") != tree ]]; then
+      echo 'Expected a full resolved tree ID' >&2
+      exit 1
+    fi
+    ref=$(conflict_ref "$original" "$conflicting" "$source_tip")
+    snapshot=$(git log -1 --format=%s "$ref" --)
+    read -r retry expected <<< "$snapshot"
+  fi
   branches=(main)
   tips=("$main")
   matched=
@@ -174,8 +256,9 @@ while :; do
     fi
     branches+=("$branch")
     tips+=("$tip")
+    if [[ $mode == resolve && $branch == "$conflicting" ]]; then break; fi
   done < "$record"
-  if [[ -n $retry && -z $matched ]]; then
+  if [[ $mode == rebuild && -n $retry && -z $matched ]]; then
     echo "No conflict label for: $retry" >&2
     exit 1
   fi
