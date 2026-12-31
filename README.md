@@ -490,6 +490,17 @@ startup it requests fixes from the responsible workers and monitors the
 marked branches, including those already present in the list. Standalone
 `git seen watch` removes missing active branches from the list.
 
+Run `gwt` to select a branch with fzf or `gwt <branch>` to specify one.
+Both use `gwt-path` to find or create the worktree. Inside tmux, they open
+a new window unless a pane in the current session is already in that
+worktree or a subdirectory. For an existing pane, selecting a branch with
+fzf switches to that pane. Passing a branch name keeps focus unchanged.
+Outside tmux, `gwt` changes the current shell's directory. Use
+`gwt -c [branch]` to change directories even inside tmux.
+
+Inside tmux, run `git seen open` from any worktree to open a window for
+each unmarked branch in the primary list without switching to existing panes.
+
 Run `git seen rebuild` from any worktree or subdirectory. It starts at the
 committed local `main` and integrates the listed local tips in order using
 `git merge-tree --write-tree` (Git 2.38+). An empty file selects only

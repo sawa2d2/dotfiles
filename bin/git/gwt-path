@@ -4,7 +4,13 @@ set -euo pipefail
 create_branch=0
 delete_worktree=0
 rename_worktree=0
-if (($# == 2)) && [[ $1 == -m ]]; then
+window_mode=
+if (($# == 2)) && [[ ( $1 == --open || $1 == --focus ) && -n $2 && $2 != -* ]]; then
+  [[ -n ${TMUX:-} ]] || { echo 'Opening worktree windows requires tmux.' >&2; exit 1; }
+  panes=$(tmux list-panes -s -F '#{pane_id} #{pane_current_path}')
+  window_mode=$1
+  branch=$2
+elif (($# == 2)) && [[ $1 == -m ]]; then
   rename_worktree=1
   branch=$2
 elif (($# == 2)) && [[ $1 == -d ]]; then
@@ -16,7 +22,7 @@ elif (($# == 2)) && [[ $1 == -b ]]; then
 elif (($# == 1)) && [[ $1 != -* ]]; then
   branch=$1
 else
-  echo 'Usage: gwt-path [-b|-d|-m] <branch>' >&2
+  echo 'Usage: gwt-path [-b|-d|-m|--open|--focus] <branch>' >&2
   exit 2
 fi
 if [[ $create_branch == 1 || $rename_worktree == 1 ]] && ! git check-ref-format --branch "$branch" > /dev/null; then
@@ -151,8 +157,25 @@ if [[ $delete_worktree == 1 ]]; then
   exit 0
 fi
 
+visit_worktree() {
+  if [[ -z $window_mode ]]; then
+    printf '%s\n' "$1"
+    return
+  fi
+  local pane directory
+  while IFS=' ' read -r pane directory; do
+    if [[ $directory == "$1" || $directory == "$1/"* ]]; then
+      if [[ $window_mode == --focus ]]; then
+        tmux select-window -t "$pane" \; select-pane -t "$pane"
+      fi
+      return
+    fi
+  done <<< "$panes"
+  exec tmux new-window -n "$branch" -c "$1"
+}
+
 if [[ -n $existing ]]; then
-  printf '%s\n' "$existing"
+  visit_worktree "$existing"
   exit 0
 fi
 
@@ -206,4 +229,4 @@ elif git show-ref --verify --quiet "refs/heads/$local_branch"; then
 else
   git worktree add --track -b "$local_branch" "$target" "$branch" >&2
 fi
-printf '%s\n' "$target"
+visit_worktree "$target"

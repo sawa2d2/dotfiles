@@ -166,15 +166,26 @@ gwt() {
     worktree_dir=$(gwt-path -b "$2") || return
   elif (($# == 2)) && [[ $1 == -m ]]; then
     worktree_dir=$(gwt-path -m "$2") || return
-  elif (($# == 1)) && [[ $1 != -* ]]; then
-    worktree_dir=$(gwt-path "$1") || return
-  elif (($# == 0)); then
-    branch=$(_fzf_git_select_branch) || return
-    [[ -n $branch ]] || return
-    worktree_dir=$(gwt-path "$branch") || return
   else
-    echo 'Usage: gwt [-b|-d|-m] [branch]' >&2
-    return 2
+    local use_tmux=${TMUX:-} window_mode=--open
+    if [[ ${1:-} == -c ]]; then
+      use_tmux=
+      shift
+    fi
+    if (($# == 0)); then
+      branch=$(_fzf_git_select_branch) || return
+      window_mode=--focus
+    elif (($# == 1)) && [[ -n $1 && $1 != -* ]]; then
+      branch=$1
+    else
+      echo 'Usage: gwt [-c] [branch] | gwt -b|-m <branch> | gwt -d [branch]' >&2
+      return 2
+    fi
+    if [[ -n $use_tmux ]]; then
+      gwt-path "$window_mode" "$branch"
+      return
+    fi
+    worktree_dir=$(gwt-path "$branch") || return
   fi
   cd -- "$worktree_dir"
 }
