@@ -490,6 +490,9 @@ startup it requests fixes from the responsible workers and monitors the
 marked branches, including those already present in the list. Standalone
 `git seen watch` removes missing active branches from the list.
 
+Run `git seen edit` from any worktree or subdirectory to open the primary
+worktree's `.seen-branches.txt` with `$EDITOR`.
+
 Run `gwt` to select a branch with fzf or `gwt <branch>` to specify one.
 Both use `gwt-path` to find or create the worktree. Inside tmux, they open
 a new window unless a pane in the current session is already in that

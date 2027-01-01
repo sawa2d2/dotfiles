@@ -42,6 +42,8 @@ git branch '#first' b
 git branch 'feat#second' a
 record=$tmp/main/.seen-branches.txt
 printf ' \t#first \t\n\t :a\n \t\n\n feat#second\t' > "$record"
+primary_list=$(pwd -P)/.seen-branches.txt
+[[ $(EDITOR=echo git seen edit) == "$primary_list" ]] || fail 'edit from primary worktree'
 echo dirty >> file
 git add file
 echo unstaged >> file
@@ -49,6 +51,7 @@ cd "$tmp/a"
 echo wrong > .seen-branches.txt
 mkdir sub
 cd sub
+[[ $(EDITOR=echo git seen edit) == "$primary_list" ]] || fail 'edit from linked subdirectory'
 mv "$record" "$record.saved"
 if rebuild; then fail 'accepted missing primary list'; fi
 if git show-ref --verify --quiet refs/heads/seen; then fail 'created seen before checking list'; fi

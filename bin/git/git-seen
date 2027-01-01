@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  echo 'Usage: git seen create <branch>... | create --clean [--force] | open | rebuild [--try <branch>] | resolve <candidate> <branch> <tip> <tree> | watch' >&2
+  echo 'Usage: git seen create <branch>... | create --clean [--force] | edit | open | rebuild [--try <branch>] | resolve <candidate> <branch> <tip> <tree> | watch' >&2
 }
 retry=
 case ${1:-} in
@@ -14,7 +14,7 @@ case ${1:-} in
     conflicting=$3
     source_tip=$4
     resolved=$5 ;;
-  open|rebuild|watch)
+  edit|open|rebuild|watch)
     mode=$1
     if [[ $mode == rebuild && $# == 3 && $2 == --try && -n $3 && $3 != :* ]]; then
       retry=$3
@@ -28,6 +28,9 @@ esac
 
 primary=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
 record=$primary/.seen-branches.txt
+if [[ $mode == edit ]]; then
+  exec "${EDITOR:?Set EDITOR to your editor executable}" "$record"
+fi
 if [[ $mode == open ]]; then
   while IFS=$' \t' read -r branch || [[ -n $branch ]]; do
     case $branch in
